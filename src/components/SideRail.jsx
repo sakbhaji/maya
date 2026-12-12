@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BarChart3,
+  CalendarClock,
   MessageSquareText,
   Plane,
   Users,
@@ -13,6 +14,7 @@ const RAIL_ITEMS = [
   { id: 'chat', icon: MessageSquareText, label: 'AI Chat' },
   { id: 'bookings', icon: Plane, label: 'Bookings' },
   { id: 'leads', icon: Users, label: 'FB & WA Leads' },
+  { id: 'followups', icon: CalendarClock, label: 'Follow-ups' },
   { id: 'help', icon: Settings, label: 'Setup & Deploy' },
 ];
 

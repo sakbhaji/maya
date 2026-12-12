@@ -22,6 +22,7 @@ import voiceRoutes from './routes/voice.js';
 import appsRoutes from './routes/apps.js';
 import callsRoutes from './routes/calls.js';
 import whatsappRoutes from './routes/whatsapp.js';
+import followupsRoutes from './routes/followups.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +41,7 @@ app.use('/api/voice', voiceRoutes);
 app.use('/api/apps', appsRoutes);
 app.use('/api/calls', callsRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
+app.use('/api/followups', followupsRoutes);
 
 // Serve built React frontend in production (Hostinger Cloud Startup single-app mode)
 if (fs.existsSync(distPath)) {

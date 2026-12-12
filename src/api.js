@@ -44,6 +44,16 @@ export const api = {
       body: JSON.stringify({ app, redirectUri: window.location.origin }),
     }),
 
+  getFollowUps: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/followups${qs ? `?${qs}` : ''}`);
+  },
+  createFollowUp: (body) =>
+    request('/api/followups', { method: 'POST', body: JSON.stringify(body) }),
+  updateFollowUp: (id, body) =>
+    request(`/api/followups/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  executeFollowUp: (id) => request(`/api/followups/${id}/execute`, { method: 'POST' }),
+
   transcribeAudio: async (blob) => {
     const res = await fetch('/api/voice/transcribe', {
       method: 'POST',

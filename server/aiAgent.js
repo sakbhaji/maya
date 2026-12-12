@@ -1,5 +1,5 @@
-import { config, isGeminiConfigured, isMetaAIConfigured } from './config.js';
-import { db } from './supabaseClient.js';
+import { config, isComposioConfigured, isGeminiConfigured, isMetaAIConfigured } from './config.js';
+import { db, supabase } from './supabaseClient.js';
 
 const SYSTEM_PROMPT = `# MAYA — Guruji Travel AI Business Assistant
 
@@ -278,7 +278,7 @@ You cannot:
 - Access unrelated databases.
 - Perform unrelated external actions.
 
-You MAY use the approved search_web tool to look up live public travel information (visa rules, CAD/INR exchange rates, airline baggage policies, weather, hotel details, and travel advisories). You still cannot issue tickets, verify private PNRs, or check official immigration portals. You may draft customer messages when requested, but the user must send them manually.
+You MAY use your approved tools: search_web (live public travel info), get_recent_gmails (read connected Gmail inbox), get_calendar_events (read connected Google Calendar), list_follow_ups and schedule_follow_up (manage the Follow-ups tab). You still cannot issue tickets, verify private PNRs, or check official immigration portals.
 
 ## 15. Example Conversation
 
@@ -514,6 +514,68 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'list_follow_ups',
+      description:
+        'Read scheduled client follow-ups (WhatsApp, Call, Email) from the Supabase follow_ups table.',
+      parameters: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['All', 'Pending', 'Sent', 'Completed', 'Cancelled'] },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_follow_up',
+      description:
+        'Schedule a new client follow-up (WhatsApp, Call, or Email) into the Supabase follow_ups table so it appears in the Follow-ups tab. Confirm details with the user first.',
+      parameters: {
+        type: 'object',
+        required: ['client_name'],
+        properties: {
+          client_name: { type: 'string' },
+          phone: { type: 'string' },
+          channel: { type: 'string', enum: ['WhatsApp', 'Call', 'Email'] },
+          scheduled_for: { type: 'string', description: 'ISO 8601 date-time string' },
+          message_draft: { type: 'string', description: 'Short Hinglish follow-up message or call note' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_recent_gmails',
+      description:
+        'Fetch recent emails from the connected Gmail inbox via Composio OAuth (sender, subject, date, snippet).',
+      parameters: {
+        type: 'object',
+        properties: {
+          max_results: { type: 'number', description: 'Number of recent emails to fetch (default 5, max 10)' },
+          query: { type: 'string', description: 'Optional Gmail search query, e.g. from:aircanada or visa' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_calendar_events',
+      description:
+        'Fetch upcoming events and meetings from the connected Google Calendar via Composio OAuth.',
+      parameters: {
+        type: 'object',
+        properties: {
+          max_results: { type: 'number', description: 'Max events to return (default 10)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_web',
       description:
         'Search the live internet via Google Search for up-to-date public travel information: Canada-India visa rules, IRCC updates, live CAD/INR exchange rates, airline baggage policies, weather, hotel details, or travel advisories.',
@@ -607,6 +669,57 @@ async function executeTool(name, args = {}) {
         badge: { tool: name, type: 'write', summary: `Updated lead: ${updated.client_name}` },
       };
     }
+    case 'list_follow_ups': {
+      if (!supabase) return { data: [], badge: { tool: name, type: 'read', summary: 'No Supabase connection' } };
+      let q = supabase.from('follow_ups').select('*').order('scheduled_for', { ascending: true }).limit(25);
+      if (args.status && args.status !== 'All') q = q.eq('status', args.status);
+      const { data, error } = await q;
+      if (error) throw error;
+      return {
+        data: data || [],
+        badge: { tool: name, type: 'read', summary: `Read ${(data || []).length} follow-up(s) from Supabase` },
+      };
+    }
+    case 'schedule_follow_up': {
+      if (!supabase) throw new Error('Supabase is not configured.');
+      const payload = {
+        client_name: args.client_name,
+        phone: args.phone || null,
+        channel: ['WhatsApp', 'Call', 'Email'].includes(args.channel) ? args.channel : 'WhatsApp',
+        scheduled_for: args.scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        message_draft: args.message_draft || null,
+        status: 'Pending',
+      };
+      const { data, error } = await supabase.from('follow_ups').insert(payload).select('*').single();
+      if (error) throw error;
+      return {
+        data,
+        badge: { tool: name, type: 'write', summary: `Scheduled ${payload.channel} follow-up: ${payload.client_name}` },
+      };
+    }
+    case 'get_recent_gmails': {
+      const limit = Math.min(Math.max(Number(args.max_results) || 5, 1), 10);
+      const toolArgs = { max_results: limit };
+      if (args.query) toolArgs.query = args.query;
+      const result = await runComposioTool('gmail', 'GMAIL_FETCH_EMAILS', toolArgs);
+      return {
+        data: result,
+        badge: { tool: name, type: 'read', summary: `Checked last ${limit} Gmail(s)` },
+      };
+    }
+    case 'get_calendar_events': {
+      const limit = Math.min(Math.max(Number(args.max_results) || 10, 1), 20);
+      const result = await runComposioTool('googlecalendar', 'GOOGLECALENDAR_EVENTS_LIST', {
+        maxResults: limit,
+        timeMin: new Date().toISOString(),
+        singleEvents: true,
+        orderBy: 'startTime',
+      });
+      return {
+        data: result,
+        badge: { tool: name, type: 'read', summary: `Checked Google Calendar events` },
+      };
+    }
     case 'search_web': {
       const result = await runLiveWebSearch(args.query);
       return {
@@ -617,6 +730,77 @@ async function executeTool(name, args = {}) {
     default:
       throw new Error(`Unsupported tool: ${name}`);
   }
+}
+
+async function runComposioTool(toolkitSlug, toolSlug, toolArgs = {}) {
+  if (!isComposioConfigured) {
+    return { error: 'COMPOSIO_API_KEY is not configured.' };
+  }
+
+  const baseUrl = (process.env.COMPOSIO_BASE_URL || 'https://backend.composio.dev/api/v3.1').replace(/\/+$/, '');
+  const headers = {
+    'x-api-key': config.composioApiKey,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+
+  // 1. Find an active connected account for this toolkit in the Composio project
+  const accRes = await fetch(`${baseUrl}/connected_accounts?limit=100`, { headers });
+  if (!accRes.ok) {
+    throw new Error(`Composio account lookup failed (${accRes.status})`);
+  }
+  const accData = await accRes.json();
+  const items = Array.isArray(accData?.items) ? accData.items : [];
+  const account = items.find((i) => {
+    const status = String(i?.status || '').toUpperCase();
+    const slug = String(i?.toolkit?.slug || i?.appName || '').toLowerCase();
+    return slug === toolkitSlug && (status === 'ACTIVE' || status === 'CONNECTED');
+  });
+
+  if (!account?.id) {
+    return {
+      error: `${toolkitSlug} is not connected yet. Please connect it in the Apps tab first.`,
+    };
+  }
+
+  // 2. Execute the Composio v3.1 tool directly against that connected account
+  const execBody = {
+    connected_account_id: account.id,
+    arguments: toolArgs,
+  };
+  if (account.user_id) {
+    execBody.user_id = account.user_id;
+  }
+
+  const execRes = await fetch(`${baseUrl}/tools/execute/${encodeURIComponent(toolSlug)}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(execBody),
+  });
+
+  const execData = await execRes.json().catch(() => ({}));
+  if (!execRes.ok) {
+    throw new Error(execData?.error?.message || execData?.message || `Composio tool ${toolSlug} failed (${execRes.status})`);
+  }
+
+  // Keep payload compact for the LLM
+  const raw = execData?.data ?? execData;
+  if (toolkitSlug === 'gmail') {
+    const msgs = raw?.messages || raw?.response_data?.messages || raw?.items || [];
+    if (Array.isArray(msgs) && msgs.length > 0) {
+      return {
+        count: msgs.length,
+        emails: msgs.slice(0, 10).map((m) => ({
+          from: m.sender || m.from || m.payload?.headers?.find?.((h) => h.name === 'From')?.value || 'Unknown',
+          subject: m.subject || m.payload?.headers?.find?.((h) => h.name === 'Subject')?.value || '(No Subject)',
+          date: m.messageTimestamp || m.date || '',
+          snippet: String(m.preview?.body || m.snippet || m.messageText || '').slice(0, 260),
+        })),
+      };
+    }
+  }
+
+  return raw;
 }
 
 async function runLiveWebSearch(query) {

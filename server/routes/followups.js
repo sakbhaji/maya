@@ -1,0 +1,220 @@
+import express from 'express';
+import { config, isPlivoConfigured, isWhatsAppConfigured } from '../config.js';
+import { supabase } from '../supabaseClient.js';
+
+const router = express.Router();
+
+function getBaseUrl(req) {
+  if (config.publicBaseUrl && !config.publicBaseUrl.includes('localhost')) {
+    return config.publicBaseUrl;
+  }
+  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  if (host && !host.includes('localhost')) {
+    const proto = req.headers['x-forwarded-proto'] || 'https';
+    return `${proto}://${host}`;
+  }
+  return config.publicBaseUrl;
+}
+
+// GET /api/followups — List all scheduled follow-ups
+router.get('/', async (req, res) => {
+  if (!supabase) {
+    return res.json({
+      items: [],
+      counts: { total: 0, pending: 0, dueToday: 0, sent: 0, completed: 0 },
+    });
+  }
+
+  try {
+    let query = supabase
+      .from('follow_ups')
+      .select('*')
+      .order('scheduled_for', { ascending: true });
+
+    const statusFilter = req.query.status;
+    if (statusFilter && statusFilter !== 'All') {
+      query = query.eq('status', statusFilter);
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    const items = data || [];
+    const todayStr = new Date().toISOString().slice(0, 10);
+
+    const counts = {
+      total: items.length,
+      pending: items.filter((i) => i.status === 'Pending').length,
+      dueToday: items.filter(
+        (i) => i.status === 'Pending' && String(i.scheduled_for || '').slice(0, 10) <= todayStr
+      ).length,
+      sent: items.filter((i) => i.status === 'Sent').length,
+      completed: items.filter((i) => i.status === 'Completed').length,
+    };
+
+    res.json({ items, counts });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/followups — Schedule a new follow-up
+router.post('/', async (req, res) => {
+  if (!supabase) {
+    return res.status(400).json({ error: 'Supabase is not configured.' });
+  }
+
+  const { client_name, phone, channel, scheduled_for, message_draft, lead_id } = req.body || {};
+  if (!client_name || !String(client_name).trim()) {
+    return res.status(400).json({ error: 'Client name is required.' });
+  }
+
+  try {
+    const payload = {
+      client_name: String(client_name).trim(),
+      phone: phone ? String(phone).trim() : null,
+      channel: ['WhatsApp', 'Call', 'Email'].includes(channel) ? channel : 'WhatsApp',
+      scheduled_for: scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      message_draft: message_draft ? String(message_draft).trim() : null,
+      lead_id: lead_id || null,
+      status: 'Pending',
+    };
+
+    const { data, error } = await supabase.from('follow_ups').insert(payload).select('*').single();
+    if (error) throw error;
+
+    res.status(201).json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// PATCH /api/followups/:id — Update status, schedule time, or draft
+router.patch('/:id', async (req, res) => {
+  if (!supabase) {
+    return res.status(400).json({ error: 'Supabase is not configured.' });
+  }
+
+  const { id } = req.params;
+  const allowed = ['status', 'scheduled_for', 'channel', 'message_draft', 'phone', 'client_name'];
+  const updates = { updated_at: new Date().toISOString() };
+
+  for (const key of allowed) {
+    if (req.body?.[key] !== undefined) {
+      updates[key] = req.body[key];
+    }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('follow_ups')
+      .update(updates)
+      .eq('id', id)
+      .select('*')
+      .single();
+    if (error) throw error;
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/followups/:id/execute — Trigger live Call (Plivo) or WhatsApp message now
+router.post('/:id/execute', async (req, res) => {
+  if (!supabase) {
+    return res.status(400).json({ error: 'Supabase is not configured.' });
+  }
+
+  try {
+    const { data: item, error } = await supabase
+      .from('follow_ups')
+      .select('*')
+      .eq('id', req.params.id)
+      .single();
+    if (error || !item) {
+      return res.status(404).json({ error: 'Follow-up not found.' });
+    }
+
+    if (!item.phone) {
+      return res.status(400).json({ error: 'Phone number is required to trigger Call or WhatsApp.' });
+    }
+
+    if (item.channel === 'Call') {
+      if (!isPlivoConfigured) {
+        return res.status(400).json({ error: 'Plivo credentials are not configured in environment.' });
+      }
+      const authHeader =
+        'Basic ' + Buffer.from(`${config.plivoAuthId}:${config.plivoAuthToken}`).toString('base64');
+      const callRes = await fetch(
+        `https://api.plivo.com/v1/Account/${encodeURIComponent(config.plivoAuthId)}/Call/`,
+        {
+          method: 'POST',
+          headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            from: config.plivoPhoneNumber.replace(/\s+/g, ''),
+            to: String(item.phone).replace(/\s+/g, ''),
+            answer_url: `${getBaseUrl(req)}/api/calls/answer`,
+            answer_method: 'POST',
+          }),
+        }
+      );
+      const callData = await callRes.json().catch(() => ({}));
+      if (!callRes.ok) {
+        return res.status(callRes.status).json({ error: callData.error || 'Plivo call failed.' });
+      }
+
+      await supabase
+        .from('follow_ups')
+        .update({ status: 'Sent', updated_at: new Date().toISOString() })
+        .eq('id', item.id);
+
+      return res.json({ ok: true, channel: 'Call', message: `MAYA is calling ${item.client_name} (${item.phone})!` });
+    }
+
+    if (item.channel === 'WhatsApp') {
+      if (!isWhatsAppConfigured) {
+        return res.status(400).json({
+          error: 'WhatsApp Cloud API token is not set yet. Add WHATSAPP_TOKEN & WHATSAPP_PHONE_NUMBER_ID in Vercel.',
+        });
+      }
+      const cleanPhone = String(item.phone).replace(/[^\d]/g, '');
+      const text =
+        item.message_draft ||
+        `Namaste ${item.client_name} ji! Main Maya bol rahi hoon Guruji Travel se. Aapke travel plan ke baare me follow-up kar rahi thi — kya hum flight/package options finalize karein?`;
+
+      const waRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.whatsappToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: cleanPhone,
+            type: 'text',
+            text: { body: text.slice(0, 4000) },
+          }),
+        }
+      );
+      const waData = await waRes.json().catch(() => ({}));
+      if (!waRes.ok) {
+        return res.status(waRes.status).json({ error: waData?.error?.message || 'WhatsApp send failed.' });
+      }
+
+      await supabase
+        .from('follow_ups')
+        .update({ status: 'Sent', updated_at: new Date().toISOString() })
+        .eq('id', item.id);
+
+      return res.json({ ok: true, channel: 'WhatsApp', message: `WhatsApp follow-up sent to ${item.client_name}!` });
+    }
+
+    return res.status(400).json({ error: `Direct execution is supported for Call and WhatsApp channels.` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+export default router;

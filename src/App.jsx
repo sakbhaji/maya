@@ -6,6 +6,7 @@ import { AIChatView } from './components/AIChatView';
 import { DashboardView } from './components/DashboardView';
 import { BookingsView } from './components/BookingsView';
 import { LeadsView } from './components/LeadsView';
+import { FollowUpsView } from './components/FollowUpsView';
 import { AppsView } from './components/AppsView';
 import { HelpView } from './components/HelpView';
 
@@ -77,6 +78,7 @@ export default function App() {
             {activeTab === 'leads' && (
               <LeadsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
+            {activeTab === 'followups' && <FollowUpsView onAskAI={handleAskAI} />}
             {activeTab === 'apps' && <AppsView />}
             {activeTab === 'help' && <HelpView status={status} />}
           </main>
