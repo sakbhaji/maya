@@ -101,15 +101,21 @@ router.get('/', async (req, res) => {
 
     // Persist active connections in Supabase connected_apps table
     if (supabase && activeMap.size > 0) {
-      const rows = CATALOG.filter((a) => activeMap.has(a.slug)).map((a) => ({
-        app_slug: a.slug,
-        app_name: a.name,
-        provider: 'composio',
-        connection_id: activeMap.get(a.slug),
-        status: 'Connected',
-        updated_at: new Date().toISOString(),
-      }));
-      await supabase.from('connected_apps').upsert(rows, { onConflict: 'app_slug' }).catch(() => {});
+      try {
+        const rows = CATALOG.filter((a) => activeMap.has(a.slug)).map((a) => ({
+          app_slug: a.slug,
+          app_name: a.name,
+          provider: 'composio',
+          connection_id: activeMap.get(a.slug),
+          status: 'Connected',
+          updated_at: new Date().toISOString(),
+        }));
+        if (rows.length > 0) {
+          await supabase.from('connected_apps').upsert(rows, { onConflict: 'app_slug' });
+        }
+      } catch {
+        // Ignore persistence error if table isn't ready yet
+      }
     }
 
     res.json({
