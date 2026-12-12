@@ -13,18 +13,35 @@ const CATALOG = [
     name: 'Gmail',
     category: 'Email & Quotations',
     description: 'Send flight itineraries, visa checklists, and client quotations.',
+    defaultAuthConfigId: 'ac_eQT169zkzMcb',
   },
   {
     slug: 'googlecalendar',
     name: 'Google Calendar',
     category: 'Follow-ups & Schedules',
     description: 'Schedule visa reminders, flight departures, and client follow-up calls.',
+    defaultAuthConfigId: 'ac_hcigcSzS8w3l',
   },
   {
     slug: 'googlesheets',
     name: 'Google Sheets',
     category: 'Accounting & Exports',
     description: 'Sync monthly CAD revenue, profit reports, and supplier payouts.',
+    defaultAuthConfigId: 'ac_L7oIXYqcxiyR',
+  },
+  {
+    slug: 'metaads',
+    name: 'Meta Ads Manager',
+    category: 'Ads & Lead Campaigns',
+    description: 'Track daily Facebook/Instagram ad spend, impressions, leads, and Cost Per Lead (CPL).',
+    defaultAuthConfigId: 'ac_GuG9DKN5NKrf',
+  },
+  {
+    slug: 'whatsapp',
+    name: 'WhatsApp',
+    category: 'Client Messaging & Follow-ups',
+    description: 'Reply to incoming travel inquiries and send automated lead follow-ups.',
+    defaultAuthConfigId: 'ac_W1tBqEBDth0R',
   },
   {
     slug: 'slack',
@@ -37,12 +54,6 @@ const CATALOG = [
     name: 'Notion',
     category: 'Knowledge Base',
     description: 'Store Canada-India airline SOPs, visa checklists, and holiday packages.',
-  },
-  {
-    slug: 'facebook',
-    name: 'Facebook Ads Manager',
-    category: 'Ads & Lead Campaigns',
-    description: 'Track daily ad spend, impressions, leads, and Cost Per Lead (CPL) for Guruji Travel.',
   },
 ];
 
@@ -64,10 +75,10 @@ router.get('/', async (req, res) => {
   }
 
   try {
-    const response = await fetch(
-      `${COMPOSIO_API_BASE}/connected_accounts?user_ids=${encodeURIComponent(COMPOSIO_USER_ID)}`,
-      { headers: composioHeaders() }
-    );
+    // Fetch all connected accounts in the Maya_AI Composio project
+    const response = await fetch(`${COMPOSIO_API_BASE}/connected_accounts?limit=100`, {
+      headers: composioHeaders(),
+    });
 
     if (!response.ok) {
       return res.json({
@@ -88,7 +99,7 @@ router.get('/', async (req, res) => {
       }
     }
 
-    // Persist active connections in Supabase connected_apps table if available
+    // Persist active connections in Supabase connected_apps table
     if (supabase && activeMap.size > 0) {
       const rows = CATALOG.filter((a) => activeMap.has(a.slug)).map((a) => ({
         app_slug: a.slug,
@@ -105,7 +116,10 @@ router.get('/', async (req, res) => {
       composioConnected: true,
       totalConnected: activeMap.size,
       apps: CATALOG.map((app) => ({
-        ...app,
+        slug: app.slug,
+        name: app.name,
+        category: app.category,
+        description: app.description,
         connected: activeMap.has(app.slug),
         status: activeMap.has(app.slug) ? 'Connected' : 'Ready to Connect',
       })),
@@ -126,19 +140,24 @@ router.post('/connect', async (req, res) => {
     return res.status(400).json({ error: 'App name is required.' });
   }
 
+  const catalogItem = CATALOG.find((c) => c.slug === appSlug);
   const callbackUrl = req.body?.redirectUri || `${config.publicBaseUrl}`;
 
   try {
-    // 1. Check if an auth_config already exists for this toolkit
-    const listRes = await fetch(
-      `${COMPOSIO_API_BASE}/auth_configs?toolkit_slug=${encodeURIComponent(appSlug)}`,
-      { headers: composioHeaders() }
-    );
-    const listData = await listRes.json().catch(() => ({}));
-    const existing = Array.isArray(listData?.items) ? listData.items[0] : null;
-    let authConfigId = existing?.id;
+    // 1. Use existing Maya_AI auth_config or look it up dynamically
+    let authConfigId = catalogItem?.defaultAuthConfigId || null;
 
-    // 2. Otherwise create a Composio-managed OAuth auth_config automatically
+    if (!authConfigId) {
+      const listRes = await fetch(
+        `${COMPOSIO_API_BASE}/auth_configs?toolkit_slug=${encodeURIComponent(appSlug)}`,
+        { headers: composioHeaders() }
+      );
+      const listData = await listRes.json().catch(() => ({}));
+      const existing = Array.isArray(listData?.items) ? listData.items[0] : null;
+      authConfigId = existing?.id || null;
+    }
+
+    // 2. Create a Composio-managed OAuth auth_config if none exists yet
     if (!authConfigId) {
       const createRes = await fetch(`${COMPOSIO_API_BASE}/auth_configs`, {
         method: 'POST',
@@ -159,7 +178,7 @@ router.post('/connect', async (req, res) => {
           error:
             created?.error?.message ||
             created?.message ||
-            `Could not create ${appSlug} auth config automatically. Please enable ${appSlug} once in Composio Dashboard.`,
+            `Could not create ${appSlug} auth config automatically.`,
         });
       }
     }
