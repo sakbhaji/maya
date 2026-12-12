@@ -1,0 +1,70 @@
+async function request(url, options = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export const api = {
+  getStatus: () => request('/api/dashboard/status'),
+  getDashboard: () => request('/api/dashboard'),
+
+  getBookings: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/bookings${qs ? `?${qs}` : ''}`);
+  },
+  createBooking: (body) => request('/api/bookings', { method: 'POST', body: JSON.stringify(body) }),
+  updateBooking: (id, body) => request(`/api/bookings/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteBooking: (id) => request(`/api/bookings/${id}`, { method: 'DELETE' }),
+
+  getLeads: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/leads${qs ? `?${qs}` : ''}`);
+  },
+  createLead: (body) => request('/api/leads', { method: 'POST', body: JSON.stringify(body) }),
+  updateLead: (id, body) => request(`/api/leads/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteLead: (id) => request(`/api/leads/${id}`, { method: 'DELETE' }),
+
+  getChatSessions: () => request('/api/chat/sessions'),
+  createChatSession: (title) => request('/api/chat/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
+  deleteChatSession: (id) => request(`/api/chat/sessions/${id}`, { method: 'DELETE' }),
+  getChatMessages: (sessionId) => request(`/api/chat/sessions/${sessionId}/messages`),
+  sendChatMessage: (sessionId, message) =>
+    request('/api/chat/message', { method: 'POST', body: JSON.stringify({ sessionId, message }) }),
+
+  getApps: () => request('/api/apps'),
+  connectApp: (app) =>
+    request('/api/apps/connect', {
+      method: 'POST',
+      body: JSON.stringify({ app, redirectUri: window.location.origin }),
+    }),
+
+  transcribeAudio: async (blob) => {
+    const res = await fetch('/api/voice/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type || 'audio/webm' },
+      body: blob,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Voice transcription failed (${res.status})`);
+    return data.transcript || '';
+  },
+
+  speakText: async (text) => {
+    const res = await fetch('/api/voice/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `Voice synthesis failed (${res.status})`);
+    }
+    return res.blob();
+  },
+};

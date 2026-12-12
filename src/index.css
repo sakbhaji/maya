@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #040705;
+    color: #f4f4f5;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  }
+}
+
+/* Luxury Obsidian-Emerald Aurora Canvas */
+.luxury-backdrop {
+  background:
+    radial-gradient(ellipse 60% 45% at 22% 18%, rgba(74, 222, 128, 0.14), transparent 65%),
+    radial-gradient(ellipse 50% 45% at 80% 10%, rgba(132, 204, 22, 0.08), transparent 60%),
+    radial-gradient(ellipse 45% 40% at 50% 95%, rgba(16, 185, 129, 0.09), transparent 65%),
+    linear-gradient(180deg, #060a07 0%, #040705 100%);
+}
+
+.glass-panel {
+  background: linear-gradient(165deg, rgba(16, 24, 19, 0.78) 0%, rgba(8, 13, 10, 0.88) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  backdrop-filter: blur(22px);
+  box-shadow:
+    0 24px 60px -24px rgba(0, 0, 0, 0.85),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+}
+
+.glass-card {
+  background: linear-gradient(155deg, rgba(20, 30, 24, 0.65) 0%, rgba(10, 15, 12, 0.82) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(16px);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.04);
+}
+
+.glass-card-hover {
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.glass-card-hover:hover {
+  border-color: rgba(74, 222, 128, 0.28);
+  box-shadow: 0 12px 32px -12px rgba(34, 197, 94, 0.18), inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+}
+
+.emerald-glow-border {
+  border: 1px solid rgba(74, 222, 128, 0.42);
+  box-shadow: 0 0 24px -6px rgba(74, 222, 128, 0.35), inset 0 0 16px -8px rgba(74, 222, 128, 0.28);
+}
+
+@keyframes spinSlow {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes spinReverse {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes pulseSoft {
+  0%, 100% { opacity: 0.72; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+
+.animate-orb-spin {
+  animation: spinSlow 11s linear infinite;
+}
+
+.animate-orb-spin-rev {
+  animation: spinReverse 16s linear infinite;
+}
+
+.animate-orb-pulse {
+  animation: pulseSoft 4s ease-in-out infinite;
+}
+
+@keyframes signalPulse {
+  0%, 100% { opacity: 0.35; transform: scaleY(0.45); }
+  50% { opacity: 1; transform: scaleY(1); }
+}
+
+.signal-bar-1 { animation: signalPulse 1.2s ease-in-out infinite; }
+.signal-bar-2 { animation: signalPulse 1.2s ease-in-out 0.2s infinite; }
+.signal-bar-3 { animation: signalPulse 1.2s ease-in-out 0.4s infinite; }
+.signal-bar-4 { animation: signalPulse 1.2s ease-in-out 0.6s infinite; }
+
+/* Custom Sleek Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(74, 222, 128, 0.35);
+}

@@ -1,0 +1,370 @@
+import React, { useEffect, useState } from 'react';
+import { Plus, Search, Trash2, X, Sparkles } from 'lucide-react';
+import { api } from '../api';
+
+const SERVICES = ['All', 'Flight', 'Holiday Package', 'Visa', 'Hotel'];
+const BOOKING_STATUSES = ['Confirmed', 'In Progress', 'Pending Docs', 'Completed', 'Cancelled'];
+const PAYMENT_STATUSES = ['Paid', 'Partial', 'Pending', 'Refunded'];
+const SOURCES = ['WhatsApp', 'Facebook', 'Instagram', 'Referral', 'Walk-in', 'Website'];
+
+const EMPTY_FORM = {
+  client_name: '',
+  phone: '',
+  email: '',
+  service_type: 'Flight',
+  origin_city: 'Toronto (YYZ)',
+  destination: '',
+  travel_date: '',
+  airline_or_provider: '',
+  lead_source: 'WhatsApp',
+  amount_cad: '',
+  profit_cad: '',
+  payment_status: 'Pending',
+  booking_status: 'Confirmed',
+  notes: '',
+};
+
+export function BookingsView({ onDataMutated, onAskAI }) {
+  const [rows, setRows] = useState([]);
+  const [search, setSearch] = useState('');
+  const [serviceFilter, setServiceFilter] = useState('All');
+  const [loading, setLoading] = useState(true);
+  const [showModal, setShowModal] = useState(false);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await api.getBookings({
+        service_type: serviceFilter,
+        ...(search.trim() ? { search: search.trim() } : {}),
+      });
+      setRows(data);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [serviceFilter]);
+
+  const handleSearchSubmit = (e) => {
+    e.preventDefault();
+    load();
+  };
+
+  const handleCreate = async (e) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.createBooking(form);
+      setShowModal(false);
+      setForm(EMPTY_FORM);
+      await load();
+      onDataMutated?.();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleQuickStatus = async (id, booking_status) => {
+    await api.updateBooking(id, { booking_status });
+    await load();
+    onDataMutated?.();
+  };
+
+  const handleDelete = async (id, ref) => {
+    if (!window.confirm(`Delete booking ${ref}?`)) return;
+    await api.deleteBooking(id);
+    await load();
+    onDataMutated?.();
+  };
+
+  return (
+    <div className="glass-panel rounded-[26px] p-6 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-white">Supabase Bookings</h1>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Canada-India & International Flights, Visas, Hotels, and Holiday Packages
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => onAskAI('Summarize all pending payment bookings and upcoming flights this month.')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/[0.04] border border-white/[0.1] hover:border-emerald-400/40 text-xs font-medium text-zinc-200 transition cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-lime-300" />
+            Ask AI
+          </button>
+          <button
+            onClick={() => setShowModal(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 text-zinc-950 font-semibold text-xs shadow-[0_0_24px_rgba(74,222,128,0.35)] hover:brightness-110 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            New Booking
+          </button>
+        </div>
+      </div>
+
+      {/* Filters & Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SERVICES.map((srv) => (
+            <button
+              key={srv}
+              onClick={() => setServiceFilter(srv)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition cursor-pointer ${
+                serviceFilter === srv
+                  ? 'emerald-glow-border bg-emerald-950/60 text-white'
+                  : 'bg-white/[0.03] border border-white/[0.07] text-zinc-400 hover:text-white'
+              }`}
+            >
+              {srv}
+            </button>
+          ))}
+        </div>
+
+        <form onSubmit={handleSearchSubmit} className="relative w-full sm:w-72">
+          <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search client, ref, destination..."
+            className="w-full pl-10 pr-4 py-2 rounded-full bg-[#09100C] border border-white/[0.08] text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-emerald-400/40"
+          />
+        </form>
+      </div>
+
+      {/* Table */}
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-xs">
+          <thead>
+            <tr className="border-b border-white/[0.08] text-zinc-400">
+              <th className="pb-3 font-medium">Ref & Client</th>
+              <th className="pb-3 font-medium">Service</th>
+              <th className="pb-3 font-medium">Route / Provider</th>
+              <th className="pb-3 font-medium">Travel Date</th>
+              <th className="pb-3 font-medium">Source</th>
+              <th className="pb-3 font-medium text-right">Amount / Profit</th>
+              <th className="pb-3 font-medium">Payment</th>
+              <th className="pb-3 font-medium">Status</th>
+              <th className="pb-3 font-medium text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-white/[0.05]">
+            {loading ? (
+              <tr>
+                <td colSpan={9} className="py-10 text-center text-zinc-500">
+                  Loading bookings...
+                </td>
+              </tr>
+            ) : rows.length === 0 ? (
+              <tr>
+                <td colSpan={9} className="py-10 text-center text-zinc-500">
+                  No bookings found. Add one manually or ask Guruji AI!
+                </td>
+              </tr>
+            ) : (
+              rows.map((b) => (
+                <tr key={b.id} className="hover:bg-white/[0.025] transition">
+                  <td className="py-3.5 pr-3">
+                    <div className="font-semibold text-white">{b.client_name}</div>
+                    <div className="text-[11px] text-emerald-400/80">{b.booking_ref}</div>
+                  </td>
+                  <td className="py-3.5 pr-3 text-zinc-200">{b.service_type}</td>
+                  <td className="py-3.5 pr-3">
+                    <div className="text-zinc-200">
+                      {b.origin_city ? `${b.origin_city} → ` : ''}
+                      {b.destination}
+                    </div>
+                    <div className="text-[11px] text-zinc-500">{b.airline_or_provider || '—'}</div>
+                  </td>
+                  <td className="py-3.5 pr-3 text-zinc-300 tabular-nums">{b.travel_date || 'TBD'}</td>
+                  <td className="py-3.5 pr-3 text-zinc-400">{b.lead_source}</td>
+                  <td className="py-3.5 pr-3 text-right tabular-nums">
+                    <div className="font-semibold text-white">${Number(b.amount_cad || 0).toLocaleString()}</div>
+                    <div className="text-[11px] text-emerald-400">
+                      +${Number(b.profit_cad || 0).toLocaleString()} profit
+                    </div>
+                  </td>
+                  <td className="py-3.5 pr-3 text-zinc-300">{b.payment_status}</td>
+                  <td className="py-3.5 pr-3">
+                    <select
+                      value={b.booking_status}
+                      onChange={(e) => handleQuickStatus(b.id, e.target.value)}
+                      className="bg-[#0A120D] border border-white/[0.1] rounded-lg px-2 py-1 text-[11px] text-zinc-200 focus:outline-none focus:border-emerald-400/40"
+                    >
+                      {BOOKING_STATUSES.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="py-3.5 text-right">
+                    <button
+                      onClick={() => handleDelete(b.id, b.booking_ref)}
+                      className="p-1.5 text-zinc-500 hover:text-red-400 transition cursor-pointer"
+                      title="Delete booking"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Add Booking Modal */}
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCreate}
+            className="glass-panel rounded-[24px] w-full max-w-xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display font-bold text-lg text-white">Add New Booking</h2>
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <input
+                required
+                placeholder="Client Name *"
+                value={form.client_name}
+                onChange={(e) => setForm({ ...form, client_name: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <input
+                placeholder="Phone (+1 ...)"
+                value={form.phone}
+                onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <select
+                value={form.service_type}
+                onChange={(e) => setForm({ ...form, service_type: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              >
+                {SERVICES.filter((s) => s !== 'All').map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={form.lead_source}
+                onChange={(e) => setForm({ ...form, lead_source: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              >
+                {SOURCES.map((s) => (
+                  <option key={s} value={s}>
+                    Source: {s}
+                  </option>
+                ))}
+              </select>
+              <input
+                placeholder="Origin City (e.g. Toronto YYZ)"
+                value={form.origin_city}
+                onChange={(e) => setForm({ ...form, origin_city: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <input
+                required
+                placeholder="Destination / Visa Type *"
+                value={form.destination}
+                onChange={(e) => setForm({ ...form, destination: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <input
+                type="date"
+                value={form.travel_date}
+                onChange={(e) => setForm({ ...form, travel_date: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <input
+                placeholder="Airline / Hotel / Provider"
+                value={form.airline_or_provider}
+                onChange={(e) => setForm({ ...form, airline_or_provider: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <input
+                type="number"
+                placeholder="Amount (CAD)"
+                value={form.amount_cad}
+                onChange={(e) => setForm({ ...form, amount_cad: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <input
+                type="number"
+                placeholder="Profit (CAD)"
+                value={form.profit_cad}
+                onChange={(e) => setForm({ ...form, profit_cad: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <select
+                value={form.payment_status}
+                onChange={(e) => setForm({ ...form, payment_status: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              >
+                {PAYMENT_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    Payment: {s}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={form.booking_status}
+                onChange={(e) => setForm({ ...form, booking_status: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              >
+                {BOOKING_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    Status: {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <textarea
+              rows={2}
+              placeholder="Notes (baggage, visa docs, special requests...)"
+              value={form.notes}
+              onChange={(e) => setForm({ ...form, notes: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-xs text-white"
+            />
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowModal(false)}
+                className="px-4 py-2 rounded-full bg-white/[0.05] text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 text-zinc-950 font-semibold text-xs cursor-pointer"
+              >
+                {saving ? 'Saving...' : 'Save to Supabase'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
