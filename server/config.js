@@ -13,7 +13,7 @@ export const config = {
   geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
   deepgramApiKey: (process.env.DEEPGRAM_API_KEY || '').trim(),
   elevenLabsApiKey: (process.env.ELEVENLABS_API_KEY || '').trim(),
-  elevenLabsVoiceId: (process.env.ELEVENLABS_VOICE_ID || 'EXAVITQu4vr4xnSDxMaL').trim(),
+  elevenLabsVoiceId: (process.env.ELEVENLABS_VOICE_ID || '1qEiC6qsybMkmnNdVMbK').trim(),
   elevenLabsModel: (process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2').trim(),
   composioApiKey: (process.env.COMPOSIO_API_KEY || '').trim(),
   plivoAuthId: (process.env.PLIVO_AUTH_ID || '').trim(),

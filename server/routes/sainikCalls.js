@@ -80,7 +80,7 @@ function cleanSpoken(text) {
 
 async function synthesizeElevenLabs(text) {
   if (!isElevenLabsConfigured) return null;
-  const voiceId = config.elevenLabsVoiceId || 'EXAVITQu4vr4xnSDxMaL';
+  const voiceId = (process.env.SAINIK_ELEVENLABS_VOICE_ID || '1qEiC6qsybMkmnNdVMbK').trim();
   const models = ['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2'];
 
   for (const modelId of models) {
