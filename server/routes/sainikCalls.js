@@ -78,15 +78,19 @@ function cleanSpoken(text) {
     .slice(0, 320);
 }
 
-async function synthesizeElevenLabs(text) {
-  if (!isElevenLabsConfigured) return null;
+async function synthesizeElevenLabs(text, { debug = false } = {}) {
   const voiceId = (process.env.SAINIK_ELEVENLABS_VOICE_ID || '1qEiC6qsybMkmnNdVMbK').trim();
-  const models = ['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2'];
+  if (!isElevenLabsConfigured) {
+    return debug ? { ok: false, voiceId, error: 'ELEVENLABS_API_KEY not configured' } : null;
+  }
+  const models = Array.from(new Set(['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2']));
+  let lastStatus = null;
+  let lastError = null;
 
   for (const modelId of models) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const ttsRes = await fetch(
         `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
         {
@@ -105,27 +109,38 @@ async function synthesizeElevenLabs(text) {
         }
       );
       clearTimeout(timer);
+      lastStatus = ttsRes.status;
       if (ttsRes.ok) {
-        return Buffer.from(await ttsRes.arrayBuffer());
+        const buf = Buffer.from(await ttsRes.arrayBuffer());
+        return debug ? { ok: true, voiceId, model: modelId, status: ttsRes.status, audioBytes: buf.length } : buf;
       }
-    } catch {
-      // Try next model or fallback
+      lastError = (await ttsRes.text()).slice(0, 300);
+    } catch (err) {
+      lastError = err.message;
     }
   }
-  return null;
+  return debug ? { ok: false, voiceId, status: lastStatus, error: lastError } : null;
+}
+
+function directPlayElement(req, text) {
+  const cleaned = cleanSpoken(text);
+  const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
+  const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio.mp3?t=${encodeURIComponent(encoded)}`;
+  return `<Play>${escapeXml(audioUrl)}</Play>`;
 }
 
 async function voiceElement(req, text) {
   const cleaned = cleanSpoken(text);
   if (isElevenLabsConfigured) {
+    const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
+    if (audioCache.has(encoded)) {
+      return directPlayElement(req, cleaned);
+    }
     const buf = await synthesizeElevenLabs(cleaned);
     if (buf) {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      audioCache.set(id, buf);
-      setTimeout(() => audioCache.delete(id), 120000);
-      const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
-      const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio.mp3?id=${encodeURIComponent(id)}&t=${encodeURIComponent(encoded)}`;
-      return `<Play>${escapeXml(audioUrl)}</Play>`;
+      audioCache.set(encoded, buf);
+      setTimeout(() => audioCache.delete(encoded), 300000);
+      return directPlayElement(req, cleaned);
     }
   }
   return `<Speak voice="Polly.Aditi">${escapeXml(cleaned)}</Speak>`;
@@ -242,21 +257,26 @@ async function upsertCallLog(callUuid, fields) {
   }
 }
 
+// GET /api/sainik-calls/debug-voice — Quick health check for ElevenLabs Monika voice on Vercel
+router.get('/debug-voice', async (req, res) => {
+  const result = await synthesizeElevenLabs('हेलो, मैं माया बोल रही हूँ।', { debug: true });
+  res.json({ elevenLabsConfigured: isElevenLabsConfigured, ...result });
+});
+
 // GET /api/sainik-calls/audio.mp3 — Streams low-latency ElevenLabs Hindi audio to Plivo <Play>
 router.get(['/audio', '/audio.mp3'], async (req, res) => {
-  const id = String(req.query?.id || '').trim();
-  if (id && audioCache.has(id)) {
-    const cached = audioCache.get(id);
+  const encoded = String(req.query?.t || '').trim();
+  if (!encoded) return res.status(400).send('Missing text');
+
+  if (audioCache.has(encoded)) {
     res.set('Content-Type', 'audio/mpeg');
     res.set('Cache-Control', 'public, max-age=3600');
-    return res.send(cached);
+    return res.send(audioCache.get(encoded));
   }
 
   if (!isElevenLabsConfigured) {
     return res.status(400).send('ElevenLabs not configured');
   }
-  const encoded = String(req.query?.t || '').trim();
-  if (!encoded) return res.status(400).send('Missing text');
 
   let text = '';
   try {
@@ -267,6 +287,8 @@ router.get(['/audio', '/audio.mp3'], async (req, res) => {
 
   const buf = await synthesizeElevenLabs(text);
   if (buf) {
+    audioCache.set(encoded, buf);
+    setTimeout(() => audioCache.delete(encoded), 300000);
     res.set('Content-Type', 'audio/mpeg');
     res.set('Cache-Control', 'public, max-age=3600');
     return res.send(buf);
@@ -300,14 +322,16 @@ router.all('/answer', async (req, res) => {
   });
 
   const respondUrl = `${getBaseUrl(req)}/api/sainik-calls/respond?callUuid=${encodeURIComponent(callUuid)}`;
-  const [openVoice, noInputVoice] = await Promise.all([
-    voiceElement(req, opening),
-    voiceElement(req, 'जी, शायद आवाज़ नहीं आ पा रही है। मैं बाद में दोबारा कॉल कर लूँगी। नमस्कार!'),
-  ]);
+  const openVoice = await voiceElement(req, opening);
+  const useElevenLabs = openVoice.startsWith('<Play>');
+  const noInputText = 'जी, शायद आवाज़ नहीं आ पा रही है। मैं बाद में दोबारा कॉल कर लूँगी। नमस्कार!';
+  const noInputVoice = useElevenLabs
+    ? directPlayElement(req, noInputText)
+    : `<Speak voice="Polly.Aditi">${escapeXml(noInputText)}</Speak>`;
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="phone_call" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="20" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${openVoice}
   </GetInput>
   ${noInputVoice}
@@ -324,13 +348,14 @@ router.post('/respond', async (req, res) => {
   const respondUrl = `${getBaseUrl(req)}/api/sainik-calls/respond?callUuid=${encodeURIComponent(callUuid)}`;
 
   if (!speech) {
-    const [retryVoice, byeVoice] = await Promise.all([
-      voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?'),
-      voiceElement(req, 'धन्यवाद जी, नमस्कार!'),
-    ]);
+    const retryVoice = await voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?');
+    const byeText = 'धन्यवाद जी, नमस्कार!';
+    const byeVoice = retryVoice.startsWith('<Play>')
+      ? directPlayElement(req, byeText)
+      : `<Speak voice="Polly.Aditi">${escapeXml(byeText)}</Speak>`;
     const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="phone_call" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="20" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${retryVoice}
   </GetInput>
   ${byeVoice}
@@ -406,14 +431,15 @@ router.post('/respond', async (req, res) => {
       return res.send(endXml);
     }
 
-    const [spokenVoice, timeoutVoice] = await Promise.all([
-      voiceElement(req, spoken),
-      voiceElement(req, 'आपका समय देने के लिए धन्यवाद जी। नमस्कार!'),
-    ]);
+    const spokenVoice = await voiceElement(req, spoken);
+    const timeoutText = 'आपका समय देने के लिए धन्यवाद जी। नमस्कार!';
+    const timeoutVoice = spokenVoice.startsWith('<Play>')
+      ? directPlayElement(req, timeoutText)
+      : `<Speak voice="Polly.Aditi">${escapeXml(timeoutText)}</Speak>`;
 
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="phone_call" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="20" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${spokenVoice}
   </GetInput>
   ${timeoutVoice}
