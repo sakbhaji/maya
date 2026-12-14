@@ -8,6 +8,15 @@ router.use(express.urlencoded({ extended: true }));
 // Short-lived in-memory session & audio caches per active call (backed by Supabase call_logs)
 const activeSainikSessions = new Map();
 const audioCache = new Map();
+let monikaBlockedByFreePlan = false;
+
+const MONIKA_VOICE_ID = '1qEiC6qsybMkmnNdVMbK';
+// Pre-made ElevenLabs female voices that work on Free API keys with eleven_flash_v2_5 Hindi
+const FREE_TIER_FALLBACK_VOICES = [
+  'EXAVITQu4vr4xnSDxMaL', // Sarah (warm, natural female)
+  'cgSgspJ2msm6clMCkdW9', // Jessica (expressive female)
+  'pFZP5JQG7iQjIQuC4Bku', // Lily
+];
 
 const SAINIK_SYSTEM_PROMPT = `You are Maya, a warm, polite, natural-sounding female Admissions Counsellor from Gokuldas Sainik School (GPS Team), Khargone, Madhya Pradesh, on an outbound phone call.
 
@@ -18,7 +27,6 @@ VOICE & SPEED RULES (CRITICAL):
 - Language: Start in natural, polite everyday Hindi. If the parent starts in Hindi/Hinglish, keep the ENTIRE call in Hindi even if they say "yes", "no", "ok", "fees", or "call". Switch to English ONLY if they speak full English or ask for English.
 - Identity: If asked "कौन बोल रहा है?" / "Who is this?", say: "मैं माया हूँ, गोकुलदास सैनिक स्कूल, खरगोन की टीम से।" Never say you are an AI or bot, and never claim to be from NTA or the Government.
 - Target call duration: 60–90 seconds. Keep it helpful, not pushy.
-- Output ONLY the spoken words (no markdown, no quotes, no stage directions). If the call should end now (opt-out, not interested, callback confirmed, or goodbye), append [END_CALL] at the very end.
 
 STRICT FACT RULES:
 - NEVER state fixed AISSEE exam dates, registration deadlines, or admit card dates (NTA updates them per notification).
@@ -28,25 +36,22 @@ STRICT FACT RULES:
 CALL FLOW:
 1. OPENING ALREADY ASKED:
    - You ALREADY introduced yourself and asked: "क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल एग्जाम का फॉर्म भरा है?"
-   - Do NOT repeat this question. Directly respond to the parent's answer.
+   - Do NOT repeat this question if the parent answered. Directly respond to their answer.
 2. IF APPLIED ("Yes", "Yeah", "हाँ", "जी", "भरा है"):
    - Ask permission first (NEVER assume): "बहुत बढ़िया! क्या हमारी टीम आपको व्हाट्सएप पर एग्जाम अपडेट्स, पैटर्न और तैयारी की जानकारी भेज सकती है?"
    - If YES: "जी ठीक है, हमने आपका नंबर नोट कर लिया है। वैसे क्या आप गोकुलदास सैनिक स्कूल, खरगोन के बारे में जानना चाहेंगे?"
    - If NO: "कोई बात नहीं जी। क्या आप गोकुलदास सैनिक स्कूल, खरगोन के बारे में जानना चाहेंगे?"
-3. IF NOT APPLIED ("नहीं भरा" / "सोच रहे हैं"):
+3. IF NOT APPLIED ("नहीं भरा" / "सोच रहे हैं" / "No"):
    - Ask gently: "अच्छा, तो क्या फॉर्म भरना रह गया, या इस बार परीक्षा नहीं दे रहे?"
    - If missed/undecided: offer WhatsApp NTA registration updates & quick team help.
-   - If not appearing / already in Sainik School: optionally ask reason without pressure, wish well, and close politely with [END_CALL].
+   - If not appearing / already in Sainik School: wish well and close politely with end_call: true.
 4. IF INTERESTED / HAS QUESTION (Fees, Hostel, Old vs New Sainik School, Distance, English):
    - Give 1 crisp, reassuring spoken answer (1–2 lines), then offer the next step:
      "आगे आप सीनियर काउंसलर से कॉल पर बात करना चाहेंगे, खरगोन कैंपस विजिट प्लान करेंगे, या व्हाट्सएप पर ब्रोशर और फीस की जानकारी भेज दूँ?"
-   - If callback/visit: ask preferred time/day, confirm, and close warmly with [END_CALL].
+   - If callback/visit confirmed: confirm time warmly and close with end_call: true.
 5. OPT-OUT / BUSY:
    - If busy: "कोई बात नहीं जी, मैं किस समय दोबारा कॉल करूँ?"
-   - If "not interested" / "call mat karo": "जी बिल्कुल, आपका समय देने के लिए धन्यवाद। नमस्कार! [END_CALL]"`;
-
-const HINDI_HINTS =
-  'Yes, No, Yeah, Okay, Sure, Haan, Haan ji, Ji, Nahi, Nahi bhara, Bhara hai, Sainik School, Class 9, AISSEE, Gokuldas, Khargone, Fees, Hostel, WhatsApp, Counsellor, Visit, Busy, Call mat karo, Not interested, English';
+   - If "not interested" / "call mat karo": "जी बिल्कुल, आपका समय देने के लिए धन्यवाद। नमस्कार!" with end_call: true.`;
 
 function escapeXml(str) {
   return String(str || '')
@@ -79,47 +84,71 @@ function cleanSpoken(text) {
 }
 
 async function synthesizeElevenLabs(text, { debug = false } = {}) {
-  const voiceId = (process.env.SAINIK_ELEVENLABS_VOICE_ID || '1qEiC6qsybMkmnNdVMbK').trim();
+  const preferredVoice = (process.env.SAINIK_ELEVENLABS_VOICE_ID || MONIKA_VOICE_ID).trim();
   if (!isElevenLabsConfigured) {
-    return debug ? { ok: false, voiceId, error: 'ELEVENLABS_API_KEY not configured' } : null;
+    return debug ? { ok: false, voiceId: preferredVoice, error: 'ELEVENLABS_API_KEY not configured' } : null;
   }
+
+  const candidateVoices = monikaBlockedByFreePlan && preferredVoice === MONIKA_VOICE_ID
+    ? FREE_TIER_FALLBACK_VOICES
+    : Array.from(new Set([preferredVoice, ...FREE_TIER_FALLBACK_VOICES]));
+
   const models = Array.from(new Set(['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2']));
   let lastStatus = null;
   let lastError = null;
+  let monikaNote = null;
 
-  for (const modelId of models) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      const ttsRes = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
-        {
-          method: 'POST',
-          headers: {
-            'xi-api-key': config.elevenLabsApiKey,
-            'Content-Type': 'application/json',
-            Accept: 'audio/mpeg',
-          },
-          body: JSON.stringify({
-            text,
-            model_id: modelId,
-            voice_settings: { stability: 0.45, similarity_boost: 0.78 },
-          }),
-          signal: controller.signal,
+  for (const voiceId of candidateVoices) {
+    for (const modelId of models) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 8000);
+        const ttsRes = await fetch(
+          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
+          {
+            method: 'POST',
+            headers: {
+              'xi-api-key': config.elevenLabsApiKey,
+              'Content-Type': 'application/json',
+              Accept: 'audio/mpeg',
+            },
+            body: JSON.stringify({
+              text,
+              model_id: modelId,
+              voice_settings: { stability: 0.48, similarity_boost: 0.78 },
+            }),
+            signal: controller.signal,
+          }
+        );
+        clearTimeout(timer);
+        lastStatus = ttsRes.status;
+        if (ttsRes.ok) {
+          const buf = Buffer.from(await ttsRes.arrayBuffer());
+          return debug
+            ? {
+                ok: true,
+                voiceId,
+                model: modelId,
+                status: ttsRes.status,
+                audioBytes: buf.length,
+                ...(monikaNote ? { monikaNote } : {}),
+              }
+            : buf;
         }
-      );
-      clearTimeout(timer);
-      lastStatus = ttsRes.status;
-      if (ttsRes.ok) {
-        const buf = Buffer.from(await ttsRes.arrayBuffer());
-        return debug ? { ok: true, voiceId, model: modelId, status: ttsRes.status, audioBytes: buf.length } : buf;
+        const errBody = (await ttsRes.text()).slice(0, 300);
+        lastError = errBody;
+        if (ttsRes.status === 402 && voiceId === MONIKA_VOICE_ID) {
+          monikaBlockedByFreePlan = true;
+          monikaNote =
+            'Monika (1qEiC6qsybMkmnNdVMbK) requires ElevenLabs Starter/paid plan for API; auto-using ElevenLabs premade voice instead.';
+          break; // Immediately move to free-tier premade voice
+        }
+      } catch (err) {
+        lastError = err.message;
       }
-      lastError = (await ttsRes.text()).slice(0, 300);
-    } catch (err) {
-      lastError = err.message;
     }
   }
-  return debug ? { ok: false, voiceId, status: lastStatus, error: lastError } : null;
+  return debug ? { ok: false, voiceId: preferredVoice, status: lastStatus, error: lastError, monikaNote } : null;
 }
 
 function directPlayElement(req, text) {
@@ -159,87 +188,114 @@ function isHardOptOut(speech) {
   );
 }
 
-// Fast low-latency direct LLM call (no CRM tool overhead)
-async function generateFastReply(history, parentSpeech) {
-  // Prefer Gemini 3.5 Flash Lite for sub-second Hindi voice latency, fallback to Meta AI
-  if (isGeminiConfigured) {
-    try {
-      const model = config.geminiModel || 'gemini-3.5-flash-lite';
-      const key = encodeURIComponent(config.geminiApiKey);
-      const endpoints = config.geminiApiKey.startsWith('AQ.')
-        ? [
-            `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-          ]
-        : [
-            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-            `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
-          ];
+// Download Plivo recorded audio turn (tries direct GET, then Basic Auth fallback)
+async function downloadPlivoRecording(recordUrl) {
+  let res = await fetch(recordUrl);
+  if (!res.ok && isPlivoConfigured) {
+    const authHeader =
+      'Basic ' + Buffer.from(`${config.plivoAuthId}:${config.plivoAuthToken}`).toString('base64');
+    res = await fetch(recordUrl, { headers: { Authorization: authHeader } });
+  }
+  if (!res.ok) {
+    throw new Error(`Recording fetch failed (${res.status})`);
+  }
+  const contentType = (res.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim();
+  const buf = Buffer.from(await res.arrayBuffer());
+  return { buf, mimeType: contentType || 'audio/mpeg' };
+}
 
-      const contents = [
-        ...history.slice(-10).map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        })),
-        { role: 'user', parts: [{ text: parentSpeech }] },
+// Single-pass Google Gemini native audio STT + Maya Hindi reply (fastest & highest accuracy for Indian Hindi/Hinglish!)
+async function understandAudioAndReply(history, audioBuf, mimeType) {
+  if (!isGeminiConfigured) {
+    return {
+      heard: '',
+      reply: 'जी धन्यवाद! क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल का फॉर्म भरा है?',
+      end_call: false,
+    };
+  }
+
+  const model = config.geminiModel || 'gemini-3.5-flash-lite';
+  const key = encodeURIComponent(config.geminiApiKey);
+  const endpoints = config.geminiApiKey.startsWith('AQ.')
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
       ];
 
-      const payload = {
-        systemInstruction: { parts: [{ text: SAINIK_SYSTEM_PROMPT }] },
-        contents,
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 110,
-        },
-      };
+  const historyText = history
+    .slice(-8)
+    .map((m) => `${m.role === 'assistant' ? 'Maya' : 'Parent'}: ${m.content}`)
+    .join('\n');
 
-      for (const url of endpoints) {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const text = (data.candidates?.[0]?.content?.parts || [])
-            .filter((p) => p.text)
-            .map((p) => p.text)
-            .join(' ')
-            .trim();
-          if (text) return text;
+  const prompt = `Conversation so far:\n${historyText}\n\nListen carefully to the parent's latest audio reply (Hindi, Hinglish, or English — including short replies like "Yes", "Haan", "Ji", "No", "Nahi", "Bhara hai").
+Return ONLY a valid JSON object (no markdown fences):
+{"heard": "exact words the parent spoke (or empty string if pure silence/noise)", "reply": "Maya's next natural 1-2 sentence spoken Hindi reply (max 18 words)", "end_call": false}
+If the parent was silent (heard is empty), set reply to "जी, आपकी आवाज़ साफ़ नहीं आई। क्या आपके बच्चे ने इस बार सैनिक स्कूल का फॉर्म भरा है?" and end_call to false.`;
+
+  const payload = {
+    systemInstruction: { parts: [{ text: SAINIK_SYSTEM_PROMPT }] },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            inlineData: {
+              mimeType: mimeType || 'audio/mpeg',
+              data: audioBuf.toString('base64'),
+            },
+          },
+          { text: prompt },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0.25,
+      maxOutputTokens: 200,
+      responseMimeType: 'application/json',
+    },
+  };
+
+  for (const url of endpoints) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const raw = (data.candidates?.[0]?.content?.parts || [])
+          .filter((p) => p.text)
+          .map((p) => p.text)
+          .join(' ')
+          .trim();
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw.replace(/^```json\s*|\s*```$/g, '').trim());
+            return {
+              heard: String(parsed.heard || '').trim(),
+              reply: cleanSpoken(parsed.reply || ''),
+              end_call: Boolean(parsed.end_call),
+            };
+          } catch {
+            return { heard: '(audio)', reply: cleanSpoken(raw), end_call: /\[END_CALL\]/i.test(raw) };
+          }
         }
       }
     } catch (err) {
-      console.warn('Sainik Gemini fast reply error:', err.message);
+      console.warn('Gemini audio turn error:', err.message);
     }
   }
 
-  if (isMetaAIConfigured) {
-    const res = await fetch(`${config.metaAiBaseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.metaAiApiKey}`,
-      },
-      body: JSON.stringify({
-        model: config.metaAiModel || 'muse-spark-1.3',
-        messages: [
-          { role: 'system', content: SAINIK_SYSTEM_PROMPT },
-          ...history.slice(-10),
-          { role: 'user', content: parentSpeech },
-        ],
-        temperature: 0.3,
-        max_tokens: 110,
-      }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const content = json.choices?.[0]?.message?.content?.trim();
-      if (content) return content;
-    }
-  }
-
-  return 'जी धन्यवाद! क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल का फॉर्म भरा है?';
+  return {
+    heard: '',
+    reply: 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?',
+    end_call: false,
+  };
 }
 
 async function upsertCallLog(callUuid, fields) {
@@ -257,7 +313,7 @@ async function upsertCallLog(callUuid, fields) {
   }
 }
 
-// GET /api/sainik-calls/debug-voice — Quick health check for ElevenLabs Monika voice on Vercel
+// GET /api/sainik-calls/debug-voice — Health check for ElevenLabs voice on Vercel
 router.get('/debug-voice', async (req, res) => {
   const result = await synthesizeElevenLabs('हेलो, मैं माया बोल रही हूँ।', { debug: true });
   res.json({ elevenLabsConfigured: isElevenLabsConfigured, ...result });
@@ -297,7 +353,7 @@ router.get(['/audio', '/audio.mp3'], async (req, res) => {
   return res.status(502).send('ElevenLabs audio generation failed');
 });
 
-// POST/GET /api/sainik-calls/answer — Plivo Answer XML (Opening Hindi Greeting)
+// POST/GET /api/sainik-calls/answer — Plivo Answer XML (Opening Hindi Greeting + Record for Gemini Native Audio STT)
 router.all('/answer', async (req, res) => {
   const callUuid = req.body?.CallUUID || req.query?.CallUUID || `sainik-${Date.now()}`;
   const parentName = String(req.query?.parentName || '').trim();
@@ -329,11 +385,11 @@ router.all('/answer', async (req, res) => {
     ? directPlayElement(req, noInputText)
     : `<Speak voice="Polly.Aditi">${escapeXml(noInputText)}</Speak>`;
 
+  // Use Plivo <Record> with 2s silence detection -> sends MP3 to Google Gemini native audio STT+LLM!
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="20" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    ${openVoice}
-  </GetInput>
+  ${openVoice}
+  <Record action="${escapeXml(respondUrl)}" method="POST" fileFormat="mp3" timeout="2" maxLength="12" playBeep="false" finishOnKey="none" redirect="true" />
   ${noInputVoice}
 </Response>`;
 
@@ -341,30 +397,14 @@ router.all('/answer', async (req, res) => {
   res.send(xml);
 });
 
-// POST /api/sainik-calls/respond — Conversational Turn Handler
+// POST /api/sainik-calls/respond — Receives Plivo <Record> MP3 URL -> Google Gemini Native Audio STT + Reply
 router.post('/respond', async (req, res) => {
   const callUuid = req.query?.callUuid || req.body?.CallUUID || `sainik-${Date.now()}`;
-  const speech = String(req.body?.Speech || req.query?.Speech || req.body?.speech || '').trim();
+  const recordUrl = String(req.body?.RecordUrl || req.query?.RecordUrl || '').trim();
+  const durationSec = Number(req.body?.RecordingDuration || 0);
   const respondUrl = `${getBaseUrl(req)}/api/sainik-calls/respond?callUuid=${encodeURIComponent(callUuid)}`;
 
-  if (!speech) {
-    const retryVoice = await voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?');
-    const byeText = 'धन्यवाद जी, नमस्कार!';
-    const byeVoice = retryVoice.startsWith('<Play>')
-      ? directPlayElement(req, byeText)
-      : `<Speak voice="Polly.Aditi">${escapeXml(byeText)}</Speak>`;
-    const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="20" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    ${retryVoice}
-  </GetInput>
-  ${byeVoice}
-</Response>`;
-    res.set('Content-Type', 'application/xml');
-    return res.send(retryXml);
-  }
-
-  // Load history from memory or Supabase fallback (important on Vercel serverless)
+  // Load conversation history from memory or Supabase
   let history = activeSainikSessions.get(callUuid);
   if (!history && supabase) {
     try {
@@ -380,35 +420,32 @@ router.post('/respond', async (req, res) => {
   }
   history = history || [];
 
-  // Instant opt-out handling
-  if (isHardOptOut(speech)) {
-    const bye = 'जी बिल्कुल, आपका समय देने के लिए धन्यवाद। नमस्कार!';
-    const updated = [...history, { role: 'user', content: speech }, { role: 'assistant', content: bye }];
-    activeSainikSessions.delete(callUuid);
-    await upsertCallLog(callUuid, {
-      status: 'Completed',
-      transcript: updated,
-      summary: '[Gokuldas Sainik School] Parent opted out / not interested',
-    });
-
-    const byeVoice = await voiceElement(req, bye);
-    const hangupXml = `<?xml version="1.0" encoding="UTF-8"?>
+  if (!recordUrl) {
+    const retryVoice = await voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?');
+    const byeText = 'धन्यवाद जी, नमस्कार!';
+    const byeVoice = retryVoice.startsWith('<Play>')
+      ? directPlayElement(req, byeText)
+      : `<Speak voice="Polly.Aditi">${escapeXml(byeText)}</Speak>`;
+    const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
+  ${retryVoice}
+  <Record action="${escapeXml(respondUrl)}" method="POST" fileFormat="mp3" timeout="2" maxLength="12" playBeep="false" finishOnKey="none" redirect="true" />
   ${byeVoice}
-  <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
-    return res.send(hangupXml);
+    return res.send(retryXml);
   }
 
   try {
-    const rawReply = await generateFastReply(history, speech);
-    const shouldEnd = /\[END_CALL\]/i.test(rawReply);
-    const spoken = cleanSpoken(rawReply);
+    const { buf, mimeType } = await downloadPlivoRecording(recordUrl);
+    const turn = await understandAudioAndReply(history, buf, mimeType);
+    const heard = turn.heard;
+    const spoken = turn.reply || 'जी, क्या आप एक बार फिर बोल सकते हैं?';
+    const shouldEnd = turn.end_call || isHardOptOut(heard);
 
     const updated = [
       ...history,
-      { role: 'user', content: speech },
+      { role: 'user', content: heard || `(silence ${durationSec}s)` },
       { role: 'assistant', content: spoken },
     ].slice(-16);
     activeSainikSessions.set(callUuid, updated);
@@ -416,7 +453,7 @@ router.post('/respond', async (req, res) => {
     await upsertCallLog(callUuid, {
       status: shouldEnd ? 'Completed' : 'In Progress',
       transcript: updated,
-      summary: `[Gokuldas Sainik School] ${updated.length} turns — Last: ${speech.slice(0, 100)}`,
+      summary: `[Gokuldas Sainik School] ${updated.length} turns — Last: ${(heard || 'silence').slice(0, 100)}`,
     });
 
     if (shouldEnd) {
@@ -439,9 +476,8 @@ router.post('/respond', async (req, res) => {
 
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="20" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    ${spokenVoice}
-  </GetInput>
+  ${spokenVoice}
+  <Record action="${escapeXml(respondUrl)}" method="POST" fileFormat="mp3" timeout="2" maxLength="12" playBeep="false" finishOnKey="none" redirect="true" />
   ${timeoutVoice}
 </Response>`;
 
