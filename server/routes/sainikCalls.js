@@ -5,8 +5,9 @@ import { supabase } from '../supabaseClient.js';
 const router = express.Router();
 router.use(express.urlencoded({ extended: true }));
 
-// Short-lived in-memory session cache per active call (backed by Supabase call_logs)
+// Short-lived in-memory session & audio caches per active call (backed by Supabase call_logs)
 const activeSainikSessions = new Map();
+const audioCache = new Map();
 
 const SAINIK_SYSTEM_PROMPT = `You are Maya, a warm, polite, natural-sounding female Admissions Counsellor from Gokuldas Sainik School (GPS Team), Khargone, Madhya Pradesh, on an outbound phone call.
 
@@ -76,12 +77,55 @@ function cleanSpoken(text) {
     .slice(0, 320);
 }
 
-function voiceElement(req, text) {
+async function synthesizeElevenLabs(text) {
+  if (!isElevenLabsConfigured) return null;
+  const voiceId = config.elevenLabsVoiceId || 'EXAVITQu4vr4xnSDxMaL';
+  const models = ['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2'];
+
+  for (const modelId of models) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const ttsRes = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': config.elevenLabsApiKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text,
+            model_id: modelId,
+            voice_settings: { stability: 0.45, similarity_boost: 0.78 },
+          }),
+          signal: controller.signal,
+        }
+      );
+      clearTimeout(timer);
+      if (ttsRes.ok) {
+        return Buffer.from(await ttsRes.arrayBuffer());
+      }
+    } catch {
+      // Try next model or fallback
+    }
+  }
+  return null;
+}
+
+async function voiceElement(req, text) {
   const cleaned = cleanSpoken(text);
   if (isElevenLabsConfigured) {
-    const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
-    const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio?t=${encodeURIComponent(encoded)}`;
-    return `<Play>${escapeXml(audioUrl)}</Play>`;
+    const buf = await synthesizeElevenLabs(cleaned);
+    if (buf) {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      audioCache.set(id, buf);
+      setTimeout(() => audioCache.delete(id), 120000);
+      const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
+      const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio?id=${encodeURIComponent(id)}&t=${encodeURIComponent(encoded)}`;
+      return `<Play>${escapeXml(audioUrl)}</Play>`;
+    }
   }
   return `<Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(cleaned)}</Speak>`;
 }
@@ -199,6 +243,14 @@ async function upsertCallLog(callUuid, fields) {
 
 // GET /api/sainik-calls/audio — Streams low-latency ElevenLabs Hindi audio to Plivo <Play>
 router.get('/audio', async (req, res) => {
+  const id = String(req.query?.id || '').trim();
+  if (id && audioCache.has(id)) {
+    const cached = audioCache.get(id);
+    res.set('Content-Type', 'audio/mpeg');
+    res.set('Cache-Control', 'public, max-age=3600');
+    return res.send(cached);
+  }
+
   if (!isElevenLabsConfigured) {
     return res.status(400).send('ElevenLabs not configured');
   }
@@ -212,37 +264,11 @@ router.get('/audio', async (req, res) => {
     return res.status(400).send('Invalid text encoding');
   }
 
-  const voiceId = config.elevenLabsVoiceId || 'EXAVITQu4vr4xnSDxMaL';
-  const models = ['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2'];
-
-  for (const modelId of models) {
-    try {
-      const ttsRes = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
-        {
-          method: 'POST',
-          headers: {
-            'xi-api-key': config.elevenLabsApiKey,
-            'Content-Type': 'application/json',
-            Accept: 'audio/mpeg',
-          },
-          body: JSON.stringify({
-            text,
-            model_id: modelId,
-            voice_settings: { stability: 0.45, similarity_boost: 0.78 },
-          }),
-        }
-      );
-
-      if (ttsRes.ok) {
-        const buf = Buffer.from(await ttsRes.arrayBuffer());
-        res.set('Content-Type', 'audio/mpeg');
-        res.set('Cache-Control', 'public, max-age=3600');
-        return res.send(buf);
-      }
-    } catch {
-      // Try next model
-    }
+  const buf = await synthesizeElevenLabs(text);
+  if (buf) {
+    res.set('Content-Type', 'audio/mpeg');
+    res.set('Cache-Control', 'public, max-age=3600');
+    return res.send(buf);
   }
 
   return res.status(502).send('ElevenLabs audio generation failed');
@@ -273,13 +299,17 @@ router.all('/answer', async (req, res) => {
   });
 
   const respondUrl = `${getBaseUrl(req)}/api/sainik-calls/respond?callUuid=${encodeURIComponent(callUuid)}`;
+  const [openVoice, noInputVoice] = await Promise.all([
+    voiceElement(req, opening),
+    voiceElement(req, 'जी, शायद आवाज़ नहीं आ पा रही है। मैं बाद में दोबारा कॉल कर लूँगी। नमस्कार!'),
+  ]);
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="1" executionTimeout="12" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    ${voiceElement(req, opening)}
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="15" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+    ${openVoice}
   </GetInput>
-  ${voiceElement(req, 'जी, शायद आवाज़ नहीं आ पा रही है। मैं बाद में दोबारा कॉल कर लूँगी। नमस्कार!')}
+  ${noInputVoice}
   <Hangup/>
 </Response>`;
 
@@ -294,12 +324,16 @@ router.post('/respond', async (req, res) => {
   const respondUrl = `${getBaseUrl(req)}/api/sainik-calls/respond?callUuid=${encodeURIComponent(callUuid)}`;
 
   if (!speech) {
+    const [retryVoice, byeVoice] = await Promise.all([
+      voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?'),
+      voiceElement(req, 'धन्यवाद जी, नमस्कार!'),
+    ]);
     const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="1" executionTimeout="10" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    ${voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?')}
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="15" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+    ${retryVoice}
   </GetInput>
-  ${voiceElement(req, 'धन्यवाद जी, नमस्कार!')}
+  ${byeVoice}
   <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
@@ -333,9 +367,10 @@ router.post('/respond', async (req, res) => {
       summary: '[Gokuldas Sainik School] Parent opted out / not interested',
     });
 
+    const byeVoice = await voiceElement(req, bye);
     const hangupXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  ${voiceElement(req, bye)}
+  ${byeVoice}
   <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
@@ -362,21 +397,27 @@ router.post('/respond', async (req, res) => {
 
     if (shouldEnd) {
       activeSainikSessions.delete(callUuid);
+      const endVoice = await voiceElement(req, spoken);
       const endXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  ${voiceElement(req, spoken)}
+  ${endVoice}
   <Hangup/>
 </Response>`;
       res.set('Content-Type', 'application/xml');
       return res.send(endXml);
     }
 
+    const [spokenVoice, timeoutVoice] = await Promise.all([
+      voiceElement(req, spoken),
+      voiceElement(req, 'आपका समय देने के लिए धन्यवाद जी। नमस्कार!'),
+    ]);
+
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="1" executionTimeout="12" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    ${voiceElement(req, spoken)}
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="15" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+    ${spokenVoice}
   </GetInput>
-  ${voiceElement(req, 'आपका समय देने के लिए धन्यवाद जी। नमस्कार!')}
+  ${timeoutVoice}
   <Hangup/>
 </Response>`;
 
@@ -384,9 +425,13 @@ router.post('/respond', async (req, res) => {
     res.send(nextXml);
   } catch (err) {
     console.error('Sainik respond error:', err.message);
+    const errVoice = await voiceElement(
+      req,
+      'माफ़ कीजिए जी, नेटवर्क में थोड़ी दिक्कत है। हमारी टीम आपको थोड़ी देर में कॉल कर लेगी। नमस्कार!'
+    );
     const errXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  ${voiceElement(req, 'माफ़ कीजिए जी, नेटवर्क में थोड़ी दिक्कत है। हमारी टीम आपको थोड़ी देर में कॉल कर लेगी। नमस्कार!')}
+  ${errVoice}
   <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
