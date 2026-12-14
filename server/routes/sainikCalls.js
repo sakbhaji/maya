@@ -26,9 +26,10 @@ STRICT FACT RULES:
 - Verified School Facts (share max 1–2 points briefly when asked): Approved New Sainik School (Sainik School Society, AISSEE admission), Khargone MP; GPS legacy since 2004; Principal Lt. Col. Avnish Tyagi (RIMC & ex-Principal, RMS Ajmer); IIT Bombay alumnus Director; focus on Spoken English, Leadership & NDA prep.
 
 CALL FLOW:
-1. PERMISSION & MAIN FILTER:
-   - After "हाँ" to talk: "जी धन्यवाद! क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल (AISSEE) का फॉर्म भरा है?"
-2. IF APPLIED ("हाँ, भरा है"):
+1. OPENING ALREADY ASKED:
+   - You ALREADY introduced yourself and asked: "क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल एग्जाम का फॉर्म भरा है?"
+   - Do NOT repeat this question. Directly respond to the parent's answer.
+2. IF APPLIED ("Yes", "Yeah", "हाँ", "जी", "भरा है"):
    - Ask permission first (NEVER assume): "बहुत बढ़िया! क्या हमारी टीम आपको व्हाट्सएप पर एग्जाम अपडेट्स, पैटर्न और तैयारी की जानकारी भेज सकती है?"
    - If YES: "जी ठीक है, हमने आपका नंबर नोट कर लिया है। वैसे क्या आप गोकुलदास सैनिक स्कूल, खरगोन के बारे में जानना चाहेंगे?"
    - If NO: "कोई बात नहीं जी। क्या आप गोकुलदास सैनिक स्कूल, खरगोन के बारे में जानना चाहेंगे?"
@@ -45,7 +46,7 @@ CALL FLOW:
    - If "not interested" / "call mat karo": "जी बिल्कुल, आपका समय देने के लिए धन्यवाद। नमस्कार! [END_CALL]"`;
 
 const HINDI_HINTS =
-  'Haan, Nahi, Ji, Sainik School, Class 9, AISSEE, Form bhara hai, Nahi bhara, Gokuldas, Khargone, Fees, Hostel, WhatsApp, Counsellor, Campus visit, Busy, Call mat karo, Not interested, English';
+  'Yes, No, Yeah, Okay, Sure, Haan, Haan ji, Ji, Nahi, Nahi bhara, Bhara hai, Sainik School, Class 9, AISSEE, Gokuldas, Khargone, Fees, Hostel, WhatsApp, Counsellor, Visit, Busy, Call mat karo, Not interested, English';
 
 function escapeXml(str) {
   return String(str || '')
@@ -282,8 +283,8 @@ router.all('/answer', async (req, res) => {
   const fromNumber = req.body?.From || config.plivoPhoneNumber || '';
 
   const opening = parentName
-    ? `नमस्कार ${parentName} जी! मैं माया बोल रही हूँ, गोकुलदास सैनिक स्कूल, खरगोन की टीम से। क्या आपसे एक मिनट बात हो सकती है?`
-    : 'नमस्कार जी! मैं माया बोल रही हूँ, गोकुलदास सैनिक स्कूल, खरगोन की टीम से। क्या आपसे एक मिनट बात हो सकती है?';
+    ? `हेलो ${parentName} जी, मैं माया बोल रही हूँ गोकुलदास सैनिक स्कूल, खरगोन से। क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल एग्जाम का फॉर्म भरा है?`
+    : 'हेलो, मैं माया बोल रही हूँ गोकुलदास सैनिक स्कूल, खरगोन से। क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल एग्जाम का फॉर्म भरा है?';
 
   const initialHistory = [{ role: 'assistant', content: opening }];
   activeSainikSessions.set(callUuid, initialHistory);
@@ -306,7 +307,7 @@ router.all('/answer', async (req, res) => {
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="command_and_search" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${openVoice}
   </GetInput>
   ${noInputVoice}
@@ -319,7 +320,7 @@ router.all('/answer', async (req, res) => {
 // POST /api/sainik-calls/respond — Conversational Turn Handler
 router.post('/respond', async (req, res) => {
   const callUuid = req.query?.callUuid || req.body?.CallUUID || `sainik-${Date.now()}`;
-  const speech = String(req.body?.Speech || '').trim();
+  const speech = String(req.body?.Speech || req.query?.Speech || req.body?.speech || '').trim();
   const respondUrl = `${getBaseUrl(req)}/api/sainik-calls/respond?callUuid=${encodeURIComponent(callUuid)}`;
 
   if (!speech) {
@@ -329,7 +330,7 @@ router.post('/respond', async (req, res) => {
     ]);
     const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="command_and_search" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${retryVoice}
   </GetInput>
   ${byeVoice}
@@ -412,7 +413,7 @@ router.post('/respond', async (req, res) => {
 
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="command_and_search" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${spokenVoice}
   </GetInput>
   ${timeoutVoice}
