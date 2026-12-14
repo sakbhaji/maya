@@ -1,5 +1,5 @@
 import express from 'express';
-import { config, isGeminiConfigured, isMetaAIConfigured, isPlivoConfigured } from '../config.js';
+import { config, isElevenLabsConfigured, isGeminiConfigured, isMetaAIConfigured, isPlivoConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 
 const router = express.Router();
@@ -74,6 +74,16 @@ function cleanSpoken(text) {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 320);
+}
+
+function voiceElement(req, text) {
+  const cleaned = cleanSpoken(text);
+  if (isElevenLabsConfigured) {
+    const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
+    const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio?t=${encodeURIComponent(encoded)}`;
+    return `<Play>${escapeXml(audioUrl)}</Play>`;
+  }
+  return `<Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(cleaned)}</Speak>`;
 }
 
 function isHardOptOut(speech) {
@@ -187,6 +197,57 @@ async function upsertCallLog(callUuid, fields) {
   }
 }
 
+// GET /api/sainik-calls/audio — Streams low-latency ElevenLabs Hindi audio to Plivo <Play>
+router.get('/audio', async (req, res) => {
+  if (!isElevenLabsConfigured) {
+    return res.status(400).send('ElevenLabs not configured');
+  }
+  const encoded = String(req.query?.t || '').trim();
+  if (!encoded) return res.status(400).send('Missing text');
+
+  let text = '';
+  try {
+    text = Buffer.from(encoded, 'base64url').toString('utf8').slice(0, 350);
+  } catch {
+    return res.status(400).send('Invalid text encoding');
+  }
+
+  const voiceId = config.elevenLabsVoiceId || 'EXAVITQu4vr4xnSDxMaL';
+  const models = ['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2'];
+
+  for (const modelId of models) {
+    try {
+      const ttsRes = await fetch(
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': config.elevenLabsApiKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({
+            text,
+            model_id: modelId,
+            voice_settings: { stability: 0.45, similarity_boost: 0.78 },
+          }),
+        }
+      );
+
+      if (ttsRes.ok) {
+        const buf = Buffer.from(await ttsRes.arrayBuffer());
+        res.set('Content-Type', 'audio/mpeg');
+        res.set('Cache-Control', 'public, max-age=3600');
+        return res.send(buf);
+      }
+    } catch {
+      // Try next model
+    }
+  }
+
+  return res.status(502).send('ElevenLabs audio generation failed');
+});
+
 // POST/GET /api/sainik-calls/answer — Plivo Answer XML (Opening Hindi Greeting)
 router.all('/answer', async (req, res) => {
   const callUuid = req.body?.CallUUID || req.query?.CallUUID || `sainik-${Date.now()}`;
@@ -216,9 +277,9 @@ router.all('/answer', async (req, res) => {
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="1" executionTimeout="12" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    <Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(opening)}</Speak>
+    ${voiceElement(req, opening)}
   </GetInput>
-  <Speak voice="Polly.Aditi" language="hi-IN">जी, शायद आवाज़ नहीं आ पा रही है। मैं बाद में दोबारा कॉल कर लूँगी। नमस्कार!</Speak>
+  ${voiceElement(req, 'जी, शायद आवाज़ नहीं आ पा रही है। मैं बाद में दोबारा कॉल कर लूँगी। नमस्कार!')}
   <Hangup/>
 </Response>`;
 
@@ -236,9 +297,9 @@ router.post('/respond', async (req, res) => {
     const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="1" executionTimeout="10" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    <Speak voice="Polly.Aditi" language="hi-IN">जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?</Speak>
+    ${voiceElement(req, 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?')}
   </GetInput>
-  <Speak voice="Polly.Aditi" language="hi-IN">धन्यवाद जी, नमस्कार!</Speak>
+  ${voiceElement(req, 'धन्यवाद जी, नमस्कार!')}
   <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
@@ -274,7 +335,7 @@ router.post('/respond', async (req, res) => {
 
     const hangupXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(bye)}</Speak>
+  ${voiceElement(req, bye)}
   <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
@@ -303,7 +364,7 @@ router.post('/respond', async (req, res) => {
       activeSainikSessions.delete(callUuid);
       const endXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(spoken)}</Speak>
+  ${voiceElement(req, spoken)}
   <Hangup/>
 </Response>`;
       res.set('Content-Type', 'application/xml');
@@ -313,9 +374,9 @@ router.post('/respond', async (req, res) => {
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="1" executionTimeout="12" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
-    <Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(spoken)}</Speak>
+    ${voiceElement(req, spoken)}
   </GetInput>
-  <Speak voice="Polly.Aditi" language="hi-IN">आपका समय देने के लिए धन्यवाद जी। नमस्कार!</Speak>
+  ${voiceElement(req, 'आपका समय देने के लिए धन्यवाद जी। नमस्कार!')}
   <Hangup/>
 </Response>`;
 
@@ -325,7 +386,7 @@ router.post('/respond', async (req, res) => {
     console.error('Sainik respond error:', err.message);
     const errXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Speak voice="Polly.Aditi" language="hi-IN">माफ़ कीजिए जी, नेटवर्क में थोड़ी दिक्कत है। हमारी टीम आपको थोड़ी देर में कॉल कर लेगी। नमस्कार!</Speak>
+  ${voiceElement(req, 'माफ़ कीजिए जी, नेटवर्क में थोड़ी दिक्कत है। हमारी टीम आपको थोड़ी देर में कॉल कर लेगी। नमस्कार!')}
   <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
