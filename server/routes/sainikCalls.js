@@ -89,8 +89,8 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
   }
 
   const candidateVoices = Array.from(new Set([preferredVoice, ...FREE_TIER_FALLBACK_VOICES]));
-  // Prefer eleven_multilingual_v2 for rich, realistic Hindi modulation with Monika, fallback to eleven_flash_v2_5
-  const models = Array.from(new Set([config.elevenLabsModel || 'eleven_multilingual_v2', 'eleven_flash_v2_5']));
+  // Use eleven_flash_v2_5 first for ultra-fast (~400ms) Monika Hindi speech, fallback to eleven_multilingual_v2
+  const models = Array.from(new Set(['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2']));
   let lastStatus = null;
   let lastError = null;
   let monikaNote = null;
@@ -99,9 +99,9 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
     for (const modelId of models) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 9000);
+        const timer = setTimeout(() => controller.abort(), 7000);
         const ttsRes = await fetch(
-          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
+          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_64&optimize_streaming_latency=3`,
           {
             method: 'POST',
             headers: {
@@ -213,20 +213,14 @@ async function understandAudioAndReply(history, audioBuf, mimeType) {
       heard: '',
       reply: 'जी धन्यवाद! क्या आपके बच्चे ने इस बार कक्षा 9वीं के लिए सैनिक स्कूल का फॉर्म भरा है?',
       end_call: false,
+      debugError: 'GEMINI_API_KEY not configured',
     };
   }
 
-  const model = config.geminiModel || 'gemini-3.5-flash-lite';
+  const candidateModels = Array.from(
+    new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', config.geminiModel].filter(Boolean))
+  );
   const key = encodeURIComponent(config.geminiApiKey);
-  const endpoints = config.geminiApiKey.startsWith('AQ.')
-    ? [
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-      ]
-    : [
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
-      ];
 
   const historyText = history
     .slice(-8)
@@ -261,42 +255,65 @@ If the parent was silent (heard is empty), set reply to "जी, आपकी �
     },
   };
 
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const raw = (data.candidates?.[0]?.content?.parts || [])
-          .filter((p) => p.text)
-          .map((p) => p.text)
-          .join(' ')
-          .trim();
-        if (raw) {
-          try {
-            const parsed = JSON.parse(raw.replace(/^```json\s*|\s*```$/g, '').trim());
-            return {
-              heard: String(parsed.heard || '').trim(),
-              reply: cleanSpoken(parsed.reply || ''),
-              end_call: Boolean(parsed.end_call),
-            };
-          } catch {
-            return { heard: '(audio)', reply: cleanSpoken(raw), end_call: /\[END_CALL\]/i.test(raw) };
+  let lastErr = '';
+  for (const model of candidateModels) {
+    const endpoints = config.geminiApiKey.startsWith('AQ.')
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+        ];
+
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const raw = (data.candidates?.[0]?.content?.parts || [])
+            .filter((p) => p.text)
+            .map((p) => p.text)
+            .join(' ')
+            .trim();
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw.replace(/^```json\s*|\s*```$/g, '').trim());
+              return {
+                heard: String(parsed.heard || '').trim(),
+                reply: cleanSpoken(parsed.reply || ''),
+                end_call: Boolean(parsed.end_call),
+                modelUsed: model,
+              };
+            } catch {
+              return {
+                heard: '(audio)',
+                reply: cleanSpoken(raw),
+                end_call: /\[END_CALL\]/i.test(raw),
+                modelUsed: model,
+              };
+            }
           }
+        } else {
+          lastErr = `${model} -> HTTP ${res.status}: ${(await res.text()).slice(0, 180)}`;
         }
+      } catch (err) {
+        lastErr = `${model} -> ${err.message}`;
       }
-    } catch (err) {
-      console.warn('Gemini audio turn error:', err.message);
     }
   }
 
+  console.warn('All Gemini audio models failed:', lastErr);
   return {
     heard: '',
     reply: 'जी, आपकी आवाज़ साफ़ नहीं आई। क्या आप एक बार फिर बोल सकते हैं?',
     end_call: false,
+    debugError: lastErr,
   };
 }
 
@@ -315,10 +332,39 @@ async function upsertCallLog(callUuid, fields) {
   }
 }
 
-// GET /api/sainik-calls/debug-voice — Health check for ElevenLabs voice on Vercel
+// GET /api/sainik-calls/debug-voice — Health check for ElevenLabs Monika voice + Gemini brain on Vercel
 router.get('/debug-voice', async (req, res) => {
-  const result = await synthesizeElevenLabs('हेलो, मैं माया बोल रही हूँ।', { debug: true });
-  res.json({ elevenLabsConfigured: isElevenLabsConfigured, ...result });
+  const t0 = Date.now();
+  const voiceResult = await synthesizeElevenLabs('हेलो, मैं माया बोल रही हूँ।', { debug: true });
+  const voiceMs = Date.now() - t0;
+
+  let brain = { configured: isGeminiConfigured, ok: false };
+  if (isGeminiConfigured) {
+    const t1 = Date.now();
+    const key = encodeURIComponent(config.geminiApiKey);
+    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) {
+      const url = config.geminiApiKey.startsWith('AQ.')
+        ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`
+        : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+      try {
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: 'Say OK in 1 word' }] }],
+          }),
+        });
+        if (r.ok) {
+          brain = { configured: true, ok: true, model, ms: Date.now() - t1 };
+          break;
+        }
+        brain = { configured: true, ok: false, model, status: r.status, error: (await r.text()).slice(0, 160) };
+      } catch (e) {
+        brain = { configured: true, ok: false, model, error: e.message };
+      }
+    }
+  }
+  res.json({ elevenLabsConfigured: isElevenLabsConfigured, voiceMs, ...voiceResult, brain });
 });
 
 // GET /api/sainik-calls/audio.mp3 — Streams low-latency ElevenLabs Hindi audio to Plivo <Play>
