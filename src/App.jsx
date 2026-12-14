@@ -9,8 +9,13 @@ import { LeadsView } from './components/LeadsView';
 import { FollowUpsView } from './components/FollowUpsView';
 import { AppsView } from './components/AppsView';
 import { HelpView } from './components/HelpView';
+import { SainikCallerView } from './components/SainikCallerView';
 
 export default function App() {
+  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/sainik-caller')) {
+    return <SainikCallerView />;
+  }
+
   const [activeTab, setActiveTab] = useState('chat');
   const [status, setStatus] = useState(null);
   const [dashboard, setDashboard] = useState(null);
