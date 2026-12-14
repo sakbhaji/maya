@@ -8,7 +8,6 @@ router.use(express.urlencoded({ extended: true }));
 // Short-lived in-memory session & audio caches per active call (backed by Supabase call_logs)
 const activeSainikSessions = new Map();
 const audioCache = new Map();
-let monikaBlockedByFreePlan = false;
 
 const MONIKA_VOICE_ID = '1qEiC6qsybMkmnNdVMbK';
 // Pre-made ElevenLabs female voices that work on Free API keys with eleven_flash_v2_5 Hindi
@@ -89,11 +88,9 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
     return debug ? { ok: false, voiceId: preferredVoice, error: 'ELEVENLABS_API_KEY not configured' } : null;
   }
 
-  const candidateVoices = monikaBlockedByFreePlan && preferredVoice === MONIKA_VOICE_ID
-    ? FREE_TIER_FALLBACK_VOICES
-    : Array.from(new Set([preferredVoice, ...FREE_TIER_FALLBACK_VOICES]));
-
-  const models = Array.from(new Set(['eleven_flash_v2_5', config.elevenLabsModel || 'eleven_multilingual_v2']));
+  const candidateVoices = Array.from(new Set([preferredVoice, ...FREE_TIER_FALLBACK_VOICES]));
+  // Prefer eleven_multilingual_v2 for rich, realistic Hindi modulation with Monika, fallback to eleven_flash_v2_5
+  const models = Array.from(new Set([config.elevenLabsModel || 'eleven_multilingual_v2', 'eleven_flash_v2_5']));
   let lastStatus = null;
   let lastError = null;
   let monikaNote = null;
@@ -102,9 +99,9 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
     for (const modelId of models) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
+        const timer = setTimeout(() => controller.abort(), 9000);
         const ttsRes = await fetch(
-          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_22050_32`,
+          `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
           {
             method: 'POST',
             headers: {
@@ -115,7 +112,12 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
             body: JSON.stringify({
               text,
               model_id: modelId,
-              voice_settings: { stability: 0.48, similarity_boost: 0.78 },
+              voice_settings: {
+                stability: 0.38,
+                similarity_boost: 0.80,
+                style: 0.35,
+                use_speaker_boost: true,
+              },
             }),
             signal: controller.signal,
           }
@@ -129,6 +131,7 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
                 ok: true,
                 voiceId,
                 model: modelId,
+                format: 'mp3_44100_128',
                 status: ttsRes.status,
                 audioBytes: buf.length,
                 ...(monikaNote ? { monikaNote } : {}),
@@ -138,10 +141,9 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
         const errBody = (await ttsRes.text()).slice(0, 300);
         lastError = errBody;
         if (ttsRes.status === 402 && voiceId === MONIKA_VOICE_ID) {
-          monikaBlockedByFreePlan = true;
           monikaNote =
-            'Monika (1qEiC6qsybMkmnNdVMbK) requires ElevenLabs Starter/paid plan for API; auto-using ElevenLabs premade voice instead.';
-          break; // Immediately move to free-tier premade voice
+            'Monika returned 402 on this API key — check that Vercel ELEVENLABS_API_KEY is from your upgraded Starter account.';
+          break;
         }
       } catch (err) {
         lastError = err.message;
