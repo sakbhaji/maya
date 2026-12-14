@@ -547,7 +547,72 @@ router.post('/respond', async (req, res) => {
   }
 });
 
-// Helper to place one Plivo outbound call
+const ELEVENLABS_SAINIK_AGENT_ID = (
+  process.env.ELEVENLABS_SAINIK_AGENT_ID || 'agent_5501m9tv5xgve6nrcgmx4j8ardvt'
+).trim();
+const ELEVENLABS_SAINIK_PHONE_ID = (
+  process.env.ELEVENLABS_SAINIK_PHONE_ID || 'phnum_7601m9txhf7vegktkqdqgkpghsvq'
+).trim();
+
+function normalizeIndianE164(raw) {
+  const digits = String(raw || '').replace(/[^\d+]/g, '');
+  if (digits.startsWith('+')) return digits;
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  return digits.startsWith('+') ? digits : `+${digits}`;
+}
+
+// Primary: Place real-time ElevenAgents outbound call over Plivo SIP Trunk
+async function placeElevenAgentsCall(to, parentName = '') {
+  const toNumber = normalizeIndianE164(to);
+  const body = {
+    agent_id: ELEVENLABS_SAINIK_AGENT_ID,
+    agent_phone_number_id: ELEVENLABS_SAINIK_PHONE_ID,
+    to_number: toNumber,
+    async: true,
+    ...(parentName
+      ? {
+          conversation_initiation_client_data: {
+            dynamic_variables: { parent_name: parentName },
+          },
+        }
+      : {}),
+  };
+
+  const response = await fetch('https://api.elevenlabs.io/v1/convai/sip-trunk/outbound-call', {
+    method: 'POST',
+    headers: {
+      'xi-api-key': config.elevenLabsApiKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.success === false) {
+    throw new Error(data.detail?.message || data.message || data.error || `ElevenAgents SIP call failed (${response.status})`);
+  }
+
+  const callUuid = data.conversation_id || data.sip_call_id || `el-sainik-${Date.now()}`;
+  await upsertCallLog(callUuid, {
+    direction: 'Outbound',
+    from_number: config.plivoPhoneNumber || '+912269854688',
+    to_number: toNumber,
+    client_name: parentName || 'Parent (Gokuldas Sainik School)',
+    status: 'Ringing',
+    summary: `[Gokuldas Sainik School] ElevenAgents real-time call dispatched (${data.sip_call_id || callUuid})`,
+  });
+
+  return {
+    provider: 'elevenagents_sip',
+    request_uuid: callUuid,
+    conversation_id: data.conversation_id || null,
+    sip_call_id: data.sip_call_id || null,
+    message: data.message || 'Outbound call dispatched via ElevenAgents',
+  };
+}
+
+// Fallback: Place one Plivo XML outbound call if ElevenLabs API key is absent
 async function placePlivoCall(req, to, parentName = '') {
   const authHeader =
     'Basic ' + Buffer.from(`${config.plivoAuthId}:${config.plivoAuthToken}`).toString('base64');
@@ -593,11 +658,18 @@ async function placePlivoCall(req, to, parentName = '') {
   return data;
 }
 
-// POST /api/sainik-calls/outbound — Trigger single outbound call to a parent
-router.post('/outbound', async (req, res) => {
-  if (!isPlivoConfigured) {
-    return res.status(400).json({ error: 'Plivo credentials are not configured in environment.' });
+async function dispatchSainikOutbound(req, to, parentName = '') {
+  if (isElevenLabsConfigured && ELEVENLABS_SAINIK_AGENT_ID && ELEVENLABS_SAINIK_PHONE_ID) {
+    return placeElevenAgentsCall(to, parentName);
   }
+  if (isPlivoConfigured) {
+    return placePlivoCall(req, to, parentName);
+  }
+  throw new Error('Neither ElevenLabs Agents nor Plivo credentials are configured in environment.');
+}
+
+// POST /api/sainik-calls/outbound — Trigger single real-time outbound call to a parent
+router.post('/outbound', async (req, res) => {
   const to = String(req.body?.to || '').trim();
   const parentName = String(req.body?.parent_name || '').trim();
   if (!to) {
@@ -605,18 +677,15 @@ router.post('/outbound', async (req, res) => {
   }
 
   try {
-    const call = await placePlivoCall(req, to, parentName);
+    const call = await dispatchSainikOutbound(req, to, parentName);
     res.json({ ok: true, call });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// POST /api/sainik-calls/bulk-outbound — Trigger outbound calls to up to 25 parents
+// POST /api/sainik-calls/bulk-outbound — Trigger real-time outbound calls to up to 25 parents
 router.post('/bulk-outbound', async (req, res) => {
-  if (!isPlivoConfigured) {
-    return res.status(400).json({ error: 'Plivo credentials are not configured in environment.' });
-  }
   const contacts = Array.isArray(req.body?.contacts) ? req.body.contacts.slice(0, 25) : [];
   if (contacts.length === 0) {
     return res.status(400).json({ error: 'Provide at least one parent contact.' });
@@ -628,8 +697,8 @@ router.post('/bulk-outbound', async (req, res) => {
     const name = String(c?.name || c?.parent_name || '').trim();
     if (!phone) continue;
     try {
-      const call = await placePlivoCall(req, phone, name);
-      results.push({ phone, name, ok: true, request_uuid: call.request_uuid });
+      const call = await dispatchSainikOutbound(req, phone, name);
+      results.push({ phone, name, ok: true, request_uuid: call.request_uuid, conversation_id: call.conversation_id });
     } catch (err) {
       results.push({ phone, name, ok: false, error: err.message });
     }
