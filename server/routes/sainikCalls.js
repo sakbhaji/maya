@@ -307,7 +307,7 @@ router.all('/answer', async (req, res) => {
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="command_and_search" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="phone_call" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${openVoice}
   </GetInput>
   ${noInputVoice}
@@ -330,7 +330,7 @@ router.post('/respond', async (req, res) => {
     ]);
     const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="command_and_search" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="phone_call" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${retryVoice}
   </GetInput>
   ${byeVoice}
@@ -413,7 +413,7 @@ router.post('/respond', async (req, res) => {
 
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="command_and_search" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="auto" speechModel="phone_call" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${spokenVoice}
   </GetInput>
   ${timeoutVoice}
