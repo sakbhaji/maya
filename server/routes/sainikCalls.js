@@ -45,7 +45,7 @@ CALL FLOW:
    - If "not interested" / "call mat karo": "जी बिल्कुल, आपका समय देने के लिए धन्यवाद। नमस्कार! [END_CALL]"`;
 
 const HINDI_HINTS =
-  'हाँ, नहीं, जी, सैनिक स्कूल, कक्षा 9, कक्षा नौवीं, AISSEE, फॉर्म भरा है, नहीं भरा, सोच रहे हैं, गोकुलदास, खरगोन, फीस, हॉस्टल, व्हाट्सएप, सीनियर काउंसलर, कैंपस विजिट, बिज़ी हूँ, बाद में कॉल करो, कॉल मत करो, नॉट इंटरेस्टेड, इंग्लिश';
+  'Haan, Nahi, Ji, Sainik School, Class 9, AISSEE, Form bhara hai, Nahi bhara, Gokuldas, Khargone, Fees, Hostel, WhatsApp, Counsellor, Campus visit, Busy, Call mat karo, Not interested, English';
 
 function escapeXml(str) {
   return String(str || '')
@@ -123,11 +123,11 @@ async function voiceElement(req, text) {
       audioCache.set(id, buf);
       setTimeout(() => audioCache.delete(id), 120000);
       const encoded = Buffer.from(cleaned, 'utf8').toString('base64url');
-      const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio?id=${encodeURIComponent(id)}&t=${encodeURIComponent(encoded)}`;
+      const audioUrl = `${getBaseUrl(req)}/api/sainik-calls/audio.mp3?id=${encodeURIComponent(id)}&t=${encodeURIComponent(encoded)}`;
       return `<Play>${escapeXml(audioUrl)}</Play>`;
     }
   }
-  return `<Speak voice="Polly.Aditi" language="hi-IN">${escapeXml(cleaned)}</Speak>`;
+  return `<Speak voice="Polly.Aditi">${escapeXml(cleaned)}</Speak>`;
 }
 
 function isHardOptOut(speech) {
@@ -241,8 +241,8 @@ async function upsertCallLog(callUuid, fields) {
   }
 }
 
-// GET /api/sainik-calls/audio — Streams low-latency ElevenLabs Hindi audio to Plivo <Play>
-router.get('/audio', async (req, res) => {
+// GET /api/sainik-calls/audio.mp3 — Streams low-latency ElevenLabs Hindi audio to Plivo <Play>
+router.get(['/audio', '/audio.mp3'], async (req, res) => {
   const id = String(req.query?.id || '').trim();
   if (id && audioCache.has(id)) {
     const cached = audioCache.get(id);
@@ -306,11 +306,10 @@ router.all('/answer', async (req, res) => {
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="15" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${openVoice}
   </GetInput>
   ${noInputVoice}
-  <Hangup/>
 </Response>`;
 
   res.set('Content-Type', 'application/xml');
@@ -330,11 +329,10 @@ router.post('/respond', async (req, res) => {
     ]);
     const retryXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="15" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${retryVoice}
   </GetInput>
   ${byeVoice}
-  <Hangup/>
 </Response>`;
     res.set('Content-Type', 'application/xml');
     return res.send(retryXml);
@@ -414,11 +412,10 @@ router.post('/respond', async (req, res) => {
 
     const nextXml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" executionTimeout="15" language="hi-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
+  <GetInput action="${escapeXml(respondUrl)}" method="POST" inputType="speech" speechEndTimeout="2" language="en-IN" hints="${escapeXml(HINDI_HINTS)}" redirect="true">
     ${spokenVoice}
   </GetInput>
   ${timeoutVoice}
-  <Hangup/>
 </Response>`;
 
     res.set('Content-Type', 'application/xml');
