@@ -10,7 +10,7 @@ export const config = {
   metaAiBaseUrl: (process.env.META_AI_BASE_URL || 'https://api.meta.ai/v1').replace(/\/+$/, ''),
   metaAiModel: (process.env.META_AI_MODEL || 'muse-spark-1.3').trim(),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
-  geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
+  geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
   deepgramApiKey: (process.env.DEEPGRAM_API_KEY || '').trim(),
   elevenLabsApiKey: (process.env.ELEVENLABS_API_KEY || '').trim(),
   elevenLabsVoiceId: (process.env.ELEVENLABS_VOICE_ID || '1qEiC6qsybMkmnNdVMbK').trim(),

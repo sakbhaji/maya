@@ -218,7 +218,7 @@ async function understandAudioAndReply(history, audioBuf, mimeType) {
   }
 
   const candidateModels = Array.from(
-    new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', config.geminiModel].filter(Boolean))
+    new Set([config.geminiModel, 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-neon'].filter(Boolean))
   );
   const key = encodeURIComponent(config.geminiApiKey);
 
@@ -342,7 +342,7 @@ router.get('/debug-voice', async (req, res) => {
   if (isGeminiConfigured) {
     const t1 = Date.now();
     const key = encodeURIComponent(config.geminiApiKey);
-    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) {
+    for (const model of ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-4-neon']) {
       const url = config.geminiApiKey.startsWith('AQ.')
         ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`
         : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
