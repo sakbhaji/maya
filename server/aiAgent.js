@@ -11,6 +11,7 @@ import {
 import { generateCampaignDraft, publishApprovedCampaignDraft } from './services/campaignStudio.js';
 import { createInvoice, sendInvoice } from './services/invoiceService.js';
 import { getCommandCentreData } from './services/commandCentre.js';
+import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -833,6 +834,8 @@ async function discoverMetaModel() {
 
 async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
   const fullUserText = userMessage + buildAttachmentPromptSuffix(attachments);
+  const { promptSection } = await buildDynamicSkillPrompt(userMessage);
+  const dynamicSystemPrompt = SYSTEM_PROMPT + promptSection;
   const imageAttachments = attachments.filter(
     (a) => String(a.mimeType || '').startsWith('image/') && String(a.dataUrl || '').startsWith('data:image/')
   );
@@ -849,7 +852,7 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
       : fullUserText;
 
   const messages = [
-    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'system', content: dynamicSystemPrompt },
     ...historyMessages.slice(-14).map((m) => ({ role: m.role, content: m.content })),
     { role: 'user', content: userContent },
   ];
@@ -940,7 +943,7 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
   };
 }
 
-async function callGeminiNative(contents) {
+async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
   const model = config.geminiModel || 'gemini-2.5-flash';
   const key = encodeURIComponent(config.geminiApiKey);
 
@@ -955,7 +958,7 @@ async function callGeminiNative(contents) {
       ];
 
   const payload = {
-    systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+    systemInstruction: { parts: [{ text: systemPromptText }] },
     contents,
     tools: [{ functionDeclarations: GEMINI_FUNCTION_DECLARATIONS }],
     generationConfig: { temperature: 0.4 },
@@ -976,6 +979,8 @@ async function callGeminiNative(contents) {
 }
 
 async function runGeminiFallbackAgent(historyMessages, userMessage, attachments = []) {
+  const { promptSection } = await buildDynamicSkillPrompt(userMessage);
+  const dynamicSystemPrompt = SYSTEM_PROMPT + promptSection;
   const userParts = [{ text: userMessage + buildAttachmentPromptSuffix(attachments) }];
   for (const att of attachments.slice(0, 3)) {
     if (
@@ -1003,7 +1008,7 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
   let mutated = false;
 
   for (let step = 0; step < 5; step++) {
-    const data = await callGeminiNative(contents);
+    const data = await callGeminiNative(contents, dynamicSystemPrompt);
     const candidate = data.candidates?.[0]?.content;
     if (!candidate?.parts?.length) {
       throw new Error('Empty response from Gemini fallback API');

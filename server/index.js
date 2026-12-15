@@ -29,6 +29,7 @@ import metaWebhookRoutes from './routes/metaWebhook.js';
 import campaignsRoutes from './routes/campaigns.js';
 import googleWorkspaceRoutes from './routes/googleWorkspace.js';
 import invoicesRoutes from './routes/invoices.js';
+import skillsRoutes from './routes/skills.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,6 +62,7 @@ app.use('/api/webhooks/meta', metaWebhookRoutes);
 app.use('/api/campaigns', campaignsRoutes);
 app.use('/api/google', googleWorkspaceRoutes);
 app.use('/api/invoices', invoicesRoutes);
+app.use('/api/skills', skillsRoutes);
 
 // Public legal pages (no authentication required, works in both Vercel and standalone Node)
 const legalPages = {

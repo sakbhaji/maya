@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { GoogleWorkspaceSection } from './GoogleWorkspaceSection';
+import { SkillLibrarySection } from './SkillLibrarySection';
 
 // Strict Semantic Color System
 const COLORS = {
@@ -99,19 +100,23 @@ function StatusPill({ status, label }) {
   const styles =
     s === 'connected' || s === 'active' || s === 'completed' || s === 'sent'
       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-      : s === 'pending' || s === 'paused' || s === 'scheduled'
+      : s === 'pending' || s === 'paused' || s === 'scheduled' || s === 'awaiting approval'
       ? 'bg-orange-500/15 text-orange-300 border-orange-500/30'
       : s === 'failed' || s === 'missed' || s === 'disconnected'
       ? 'bg-red-500/15 text-red-300 border-red-500/30'
+      : s === 'sleeping' || s === 'idle'
+      ? 'bg-zinc-500/15 text-zinc-300 border-zinc-500/30'
       : 'bg-blue-500/15 text-blue-300 border-blue-500/30';
 
   const dot =
     s === 'connected' || s === 'active' || s === 'completed' || s === 'sent'
       ? 'bg-emerald-400'
-      : s === 'pending' || s === 'paused' || s === 'scheduled'
+      : s === 'pending' || s === 'paused' || s === 'scheduled' || s === 'awaiting approval'
       ? 'bg-orange-400'
       : s === 'failed' || s === 'missed' || s === 'disconnected'
       ? 'bg-red-400'
+      : s === 'sleeping' || s === 'idle'
+      ? 'bg-zinc-400'
       : 'bg-blue-400';
 
   return (
@@ -169,7 +174,8 @@ export function DashboardView({ onAskAI, onNavigate }) {
   const [range, setRange] = useState('30d');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  // Sleep-by-default: no continuous polling; reads cached Supabase data until client clicks Live Sync
+  const [autoRefresh, setAutoRefresh] = useState(false);
   const [cc, setCc] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -180,13 +186,13 @@ export function DashboardView({ onAskAI, onNavigate }) {
   const [runningTriggerTest, setRunningTriggerTest] = useState(false);
 
   const loadData = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceLive = false) => {
       if (range === 'custom' && (!customFrom || !customTo)) return;
       if (!silent) setRefreshing(true);
       setError('');
       const storageKey = `jarvis_cc_cache_${range}_${customFrom}_${customTo}`;
       try {
-        const params = { range };
+        const params = { range, mode: forceLive ? 'live' : 'cached' };
         if (range === 'custom') {
           params.from = customFrom;
           params.to = customTo;
@@ -342,22 +348,23 @@ export function DashboardView({ onAskAI, onNavigate }) {
                 onClick={() => setAutoRefresh((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium border transition cursor-pointer ${
                   autoRefresh
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                    : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
+                    ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                    : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
                 }`}
-                title="Automatic 30-second live refresh"
+                title="Sleep-by-default reads Supabase cache with 0 unnecessary API/AI calls"
               >
                 <Radio className={`w-3.5 h-3.5 ${autoRefresh ? 'animate-pulse' : ''}`} />
-                {autoRefresh ? 'Live 30s' : 'Auto Off'}
+                {autoRefresh ? 'Polling 30s' : 'Sleep Mode (Cached)'}
               </button>
 
               <button
-                onClick={() => loadData(false)}
+                onClick={() => loadData(false, true)}
                 disabled={refreshing}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-medium bg-white/5 hover:bg-white/10 text-zinc-200 border border-white/10 transition cursor-pointer"
+                title="Fetch fresh live Meta Ads & Social data and update Supabase cache"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                Refresh
+                Live Sync
               </button>
 
               <button
@@ -1303,18 +1310,34 @@ export function DashboardView({ onAskAI, onNavigate }) {
           </div>
         </div>
 
-        {/* Agent Roster */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+        {/* Event-Driven Core Principle & Token-Saving Bar */}
+        <div className="rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-emerald-300 font-medium">
+            Event-Driven Mode: No Event = No Agent Execution = Zero AI Tokens • Ads refresh every 6h or on Live Sync
+          </span>
+          <span className="text-zinc-300 tabular-nums">
+            Fast-Path Replies: <strong className="text-white">{ai.fastPathReplies ?? 0}</strong> • Est. Tokens Saved:{' '}
+            <strong className="text-emerald-400">{Number(ai.tokensSavedEstimate || 0).toLocaleString()}</strong>
+          </span>
+        </div>
+
+        {/* Event-Driven Agent Status Roster (Sleeping / Processing / Completed / Failed / Awaiting Approval) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
           {ai.agents.map((ag) => (
             <div
               key={ag.name}
-              className="rounded-xl bg-white/[0.025] border border-white/[0.06] p-3.5 flex items-start justify-between gap-2"
+              className="rounded-xl bg-white/[0.025] border border-white/[0.06] p-3.5 flex flex-col justify-between gap-2"
             >
-              <div>
+              <div className="flex items-start justify-between gap-2">
                 <div className="text-xs font-semibold text-white">{ag.name}</div>
-                <div className="text-[11px] text-zinc-400 mt-0.5">{ag.detail}</div>
+                <StatusPill status={ag.status} />
               </div>
-              <StatusPill status={ag.status} />
+              <div className="text-[11px] text-zinc-400">{ag.detail}</div>
+              {ag.lastRunAt && (
+                <div className="text-[10px] text-zinc-500">
+                  Last run: {new Date(ag.lastRunAt).toLocaleString()}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -1418,6 +1441,9 @@ export function DashboardView({ onAskAI, onNavigate }) {
 
       {/* SECTION 6: GOOGLE WORKSPACE & GROWTH HUB */}
       <GoogleWorkspaceSection onAskAI={onAskAI} />
+
+      {/* SECTION 7: MODULAR SKILL LIBRARY & ADMIN CONTROL */}
+      <SkillLibrarySection />
     </div>
   );
 }

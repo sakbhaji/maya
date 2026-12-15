@@ -700,14 +700,19 @@ async function saveCommandCentreCache(cacheKey, snapshot, isDefaultRange = false
   }
 }
 
-export async function getCommandCentreData({ range = '30d', from = '', to = '' } = {}) {
+export async function getCommandCentreData({ range = '30d', from = '', to = '', mode = 'cached' } = {}) {
   const dateRange = resolveDateRange(range, from, to);
   const cacheKey =
     range === 'custom' && dateRange.sinceDate && dateRange.untilDate
       ? `custom_${dateRange.sinceDate}_${dateRange.untilDate}`
       : `range_${range}`;
 
-  // Fetch all real sources in parallel — ZERO fake/demo fallback data
+  // Sleep-by-default: read Supabase cache first so dashboard views avoid unnecessary external API calls
+  const cachedRow = await loadCommandCentreCache(cacheKey);
+  const cachedSnap = cachedRow?.snapshot_json || null;
+  const hasCachedMeta = Boolean(cachedSnap?.ads?.status === 'connected');
+  const shouldFetchLiveMeta = mode === 'live' || !hasCachedMeta;
+
   const [
     leadsRes,
     bookingsRes,
@@ -717,11 +722,12 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     metaLogsRes,
     aiTasksRes,
     chatMsgsRes,
+    agentStateRes,
+    execLogsRes,
     liveMetaAds,
     liveMetaSocial,
     composioRes,
     triggerRes,
-    cachedRow,
   ] = await Promise.all([
     safeSupabaseSelect('leads', (q) => q.order('created_at', { ascending: false })),
     safeSupabaseSelect('bookings', (q) => q.order('created_at', { ascending: false })),
@@ -733,18 +739,18 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     safeSupabaseSelect('chat_messages', (q) =>
       q.eq('role', 'assistant').gte('created_at', dateRange.startIso).lte('created_at', dateRange.endIso)
     ),
-    fetchMetaAdsData(dateRange),
-    fetchMetaSocialCounts(dateRange),
+    safeSupabaseSelect('jarvis_agent_state', (q) => q.order('agent_id', { ascending: true })),
+    safeSupabaseSelect('agent_execution_logs', (q) => q.order('created_at', { ascending: false }).limit(50)),
+    shouldFetchLiveMeta ? fetchMetaAdsData(dateRange) : Promise.resolve({ status: 'cached_skip' }),
+    shouldFetchLiveMeta ? fetchMetaSocialCounts(dateRange) : Promise.resolve({}),
     fetchComposioConnectedSlugs(),
     listTriggerRuns(20),
-    loadCommandCentreCache(cacheKey),
   ]);
 
-  const cachedSnap = cachedRow?.snapshot_json || null;
-  let usedSupabaseCache = false;
+  let usedSupabaseCache = !shouldFetchLiveMeta;
 
   const metaAds =
-    liveMetaAds.status === 'connected'
+    shouldFetchLiveMeta && liveMetaAds.status === 'connected'
       ? liveMetaAds
       : cachedSnap?.ads?.status === 'connected'
       ? ((usedSupabaseCache = true),
@@ -752,13 +758,13 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
           ...cachedSnap.ads,
           cached: true,
           lastSyncedAt: cachedRow.synced_at,
-          liveError: liveMetaAds.reason || null,
+          liveError: shouldFetchLiveMeta ? liveMetaAds.reason || null : null,
         })
       : liveMetaAds;
 
   const fallbackSocialChannel = (ch) => {
     const live = liveMetaSocial[ch];
-    if (live?.status === 'connected') return live;
+    if (shouldFetchLiveMeta && live?.status === 'connected') return live;
     const cachedCh = cachedSnap?.communication?.socialBreakdown?.[ch];
     if (cachedCh?.status === 'connected') {
       usedSupabaseCache = true;
@@ -768,7 +774,7 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
         lastSyncedAt: cachedRow.synced_at,
       };
     }
-    return live;
+    return live || { status: 'disconnected', reason: 'Not synced yet', received: 0, replied: 0, pending: 0, conversations: 0 };
   };
 
   const metaSocial = {
@@ -959,31 +965,61 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
   ].slice(0, 6);
 
   // 5. AI Agent Activity
-  const activeAgentsList = [
+  // Event-driven agent roster (Sleeping by default — wakes only on events)
+  const defaultEventAgents = [
     {
-      name: 'JARVIS / MAYA CRM Agent',
-      status: isMetaAIConfigured || isGeminiConfigured ? 'Active' : 'Disconnected',
-      detail: isMetaAIConfigured ? config.metaAiModel : isGeminiConfigured ? config.geminiModel : 'No AI key',
+      agent_id: 'social-reply-agent',
+      name: 'Social Auto-Reply Agent (FB/IG/WA)',
+      status: 'Sleeping',
+      detail: 'Wakes on FB/IG/WA webhook • Zero-token fast path',
+      last_run_at: null,
     },
     {
-      name: 'Meta Social Auto-Reply Agent',
-      status:
-        (config.metaPageAccessToken || config.instagramAccessToken) && config.metaAppSecret
-          ? 'Active'
-          : 'Pending',
-      detail: 'FB/IG Comments, Ad Comments & DMs',
+      agent_id: 'ads-monitor-agent',
+      name: 'Meta Ads Monitor & Auditor',
+      status: 'Sleeping',
+      detail: 'Wakes every 6h or on client Live Sync',
+      last_run_at: cachedRow?.synced_at || null,
     },
     {
-      name: 'AI Voice Calling Agent',
-      status: isPlivoConfigured || isElevenLabsConfigured ? 'Active' : 'Disconnected',
-      detail: isPlivoConfigured ? `Plivo ${config.plivoPhoneNumber}` : 'Voice telephony',
+      agent_id: 'followup-calling-agent',
+      name: 'Follow-up & AI Calling Agent',
+      status: 'Sleeping',
+      detail: 'Wakes on scheduled follow-up or call trigger',
+      last_run_at: null,
     },
     {
-      name: 'WhatsApp Automation Agent',
-      status: isWhatsAppConfigured ? 'Pending' : 'Disconnected',
-      detail: 'Paused by configuration (not enabled yet)',
+      agent_id: 'creator-critic-agent',
+      name: 'Creator & Critic Campaign Agent',
+      status: aiTasksRes.rows.some((t) => t.status === 'Pending Approval') ? 'Awaiting Approval' : 'Sleeping',
+      detail: 'Dynamic Skill Loader • Client approval required',
+      last_run_at: null,
+    },
+    {
+      agent_id: 'daily-report-agent',
+      name: 'Daily 6 AM Report Agent',
+      status: 'Sleeping',
+      detail: 'Scheduled 6:00 AM America/Toronto',
+      last_run_at: null,
     },
   ];
+
+  const stateById = new Map((agentStateRes.rows || []).map((r) => [r.agent_id, r]));
+  const activeAgentsList = defaultEventAgents.map((def) => {
+    const dbState = stateById.get(def.agent_id);
+    return {
+      agentId: def.agent_id,
+      name: dbState?.agent_name || def.name,
+      status: dbState?.status || def.status,
+      detail: dbState?.last_summary || def.detail,
+      lastSkillId: dbState?.last_skill_id || null,
+      lastRunAt: dbState?.last_run_at || def.last_run_at,
+    };
+  });
+
+  const execLogs = execLogsRes.rows || [];
+  const fastPathReplies = execLogs.filter((l) => l.used_fast_path).length;
+  const tokensSavedEstimate = execLogs.reduce((s, l) => s + Number(l.tokens_saved_estimate || 0), 0);
 
   const aiTasksInRange = aiTasksRes.rows.filter((t) => inRange(t.created_at));
   const completedTasks =
@@ -1039,8 +1075,10 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
   const payload = {
     generatedAt: new Date().toISOString(),
     cacheMeta: {
+      mode,
       fromSupabaseCache: usedSupabaseCache,
       lastSyncedAt: usedSupabaseCache ? cachedRow?.synced_at || null : new Date().toISOString(),
+      adsRefreshCadence: 'Every 6 hours or on-demand',
     },
     triggerDev,
     currency: config.agencyCurrency || 'CAD',
@@ -1104,7 +1142,9 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
       attentionCustomers,
     },
     aiActivity: {
-      activeAgentsCount: activeAgentsList.filter((a) => a.status === 'Active').length,
+      activeAgentsCount: activeAgentsList.length,
+      sleepingAgentsCount: activeAgentsList.filter((a) => a.status === 'Sleeping').length,
+      processingAgentsCount: activeAgentsList.filter((a) => a.status === 'Processing').length,
       agents: activeAgentsList,
       completedTasks,
       failedTasks,
@@ -1113,17 +1153,21 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
       pendingClientApprovals,
       totalAiApiCalls,
       estimatedExpensesUsd,
+      fastPathReplies,
+      tokensSavedEstimate,
       recentTasks: aiTasksRes.rows.slice(0, 6),
+      recentExecLogs: execLogs.slice(0, 8),
     },
   };
 
   // Persist real live snapshot to Supabase whenever Meta Ads or any Social channel succeeded
   const hasFreshLiveData =
-    liveMetaAds.status === 'connected' ||
-    liveMetaSocial.fbComments?.status === 'connected' ||
-    liveMetaSocial.fbDms?.status === 'connected' ||
-    liveMetaSocial.igComments?.status === 'connected' ||
-    liveMetaSocial.igDms?.status === 'connected';
+    shouldFetchLiveMeta &&
+    (liveMetaAds.status === 'connected' ||
+      liveMetaSocial.fbComments?.status === 'connected' ||
+      liveMetaSocial.fbDms?.status === 'connected' ||
+      liveMetaSocial.igComments?.status === 'connected' ||
+      liveMetaSocial.igDms?.status === 'connected');
 
   if (hasFreshLiveData) {
     await saveCommandCentreCache(cacheKey, payload, range === '30d');

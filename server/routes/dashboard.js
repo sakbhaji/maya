@@ -36,14 +36,15 @@ router.get('/', async (req, res) => {
   }
 });
 
-// Real-time Business Command Centre (strictly real API + Supabase data only)
+// Real-time Business Command Centre (cached Supabase by default; pass mode=live for on-demand refresh)
 router.get('/command-centre', async (req, res) => {
   try {
-    const { range = '30d', from = '', to = '' } = req.query;
+    const { range = '30d', from = '', to = '', mode = 'cached' } = req.query;
     const data = await getCommandCentreData({
       range: String(range),
       from: String(from),
       to: String(to),
+      mode: String(mode) === 'live' ? 'live' : 'cached',
     });
     res.json(data);
   } catch (err) {

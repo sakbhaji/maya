@@ -1,5 +1,6 @@
 import { config, isGeminiConfigured, isMetaAIConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
+import { recordExecutionLog, setAgentState, tryZeroTokenFastPath } from './skillLoader.js';
 
 const WHATSAPP_DISPLAY = config.customerWhatsAppDisplay || '+1 (416) 827-4163';
 
@@ -233,11 +234,21 @@ export async function generateMetaAutoReply(userText, contextLabel = 'social', d
   const fetchFn = deps.fetchFn || fetch;
   const trimmed = String(userText || '').trim();
 
-  // Fast deterministic paths for exact required English greeting and price replies
+  // Zero-token fast path for English, Hindi, Hinglish & Punjabi simple greetings and price enquiries
+  const fast = tryZeroTokenFastPath(trimmed);
+  if (fast?.matched) {
+    if (deps.metaOut) {
+      deps.metaOut.usedFastPath = true;
+      deps.metaOut.tokensSaved = fast.tokensSaved;
+    }
+    return enforceSingleLine(fast.reply);
+  }
   if (isPureEnglishGreeting(trimmed)) {
+    if (deps.metaOut) { deps.metaOut.usedFastPath = true; deps.metaOut.tokensSaved = 350; }
     return GREETING_REPLY_EN;
   }
   if (isEnglishPriceEnquiry(trimmed)) {
+    if (deps.metaOut) { deps.metaOut.usedFastPath = true; deps.metaOut.tokensSaved = 420; }
     return PRICE_REPLY_EN;
   }
 
@@ -605,9 +616,16 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
         return { eventId: event.eventId, channel: event.channel, status: 'skipped', reason: 'duplicate_event' };
       }
 
+      const metaOut = { usedFastPath: false, tokensSaved: 0 };
+      await setAgentState('social-reply-agent', 'Social Auto-Reply Agent (FB/IG/WA)', 'Processing', {
+        eventKey: event.dedupKey,
+        skillId: 'customer-communication',
+        summary: `Processing ${event.channel}`,
+      });
+
       try {
         const replyText = enforceSingleLine(
-          await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, deps)
+          await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, { ...deps, metaOut })
         );
         if (!replyText) {
           throw new Error('Generated empty reply');
@@ -617,13 +635,33 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
         const replyId = graphResp?.id || graphResp?.message_id || null;
         markEventStatus(event.dedupKey, 'sent');
 
+        const durationMs = Date.now() - started;
         logReplyAudit({
           status: 'sent',
           platform: event.platform,
           channel: event.channel,
           eventId: event.eventId,
           replyId,
-          durationMs: Date.now() - started,
+          durationMs,
+        });
+
+        await recordExecutionLog({
+          eventKey: event.dedupKey,
+          eventSource: event.channel,
+          agentName: 'Social Auto-Reply Agent (FB/IG/WA)',
+          skillId: 'customer-communication',
+          status: 'Completed',
+          usedFastPath: metaOut.usedFastPath,
+          tokensSaved: metaOut.tokensSaved,
+          estimatedCostUsd: metaOut.usedFastPath ? 0 : 0.0003,
+          durationMs,
+        });
+        await setAgentState('social-reply-agent', 'Social Auto-Reply Agent (FB/IG/WA)', 'Sleeping', {
+          eventKey: event.dedupKey,
+          skillId: 'customer-communication',
+          summary: metaOut.usedFastPath
+            ? `Zero-token fast reply (${event.channel}) — returned to Sleeping`
+            : `AI reply sent (${event.channel}) — returned to Sleeping`,
         });
 
         return {

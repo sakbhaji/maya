@@ -3,6 +3,11 @@ import {
   getCommandCentreData,
   syncCommandCentreToGoogleSheets,
 } from '../server/services/commandCentre.js';
+import {
+  recordExecutionLog,
+  runCreatorCriticWorkflow,
+  setAgentState,
+} from '../server/services/skillLoader.js';
 import { supabase } from '../server/supabaseClient.js';
 
 /**
@@ -16,74 +21,204 @@ export const dailyBusinessReport6am = schedules.task({
     timezone: 'America/Toronto',
   },
   maxDuration: 120,
+  retry: {
+    maxAttempts: 3,
+    minTimeoutInMs: 2000,
+    maxTimeoutInMs: 15000,
+    factor: 2,
+  },
   run: async (payload) => {
-    const data = await getCommandCentreData({ range: 'yesterday' });
-
-    const summaryText =
-      `Daily 6 AM Report (${data.dateRange.label}): ` +
-      `Leads=${data.overview.totalLeads} (Hot=${data.overview.hotLeads}, Converted=${data.overview.convertedLeads}), ` +
-      `Bookings=${data.overview.totalBookings}, Revenue=$${data.overview.totalRevenue} ${data.currency}, ` +
-      `AdSpend=${data.overview.adAmountSpent !== null ? `$${data.overview.adAmountSpent}` : 'Disconnected'}.`;
-
-    if (supabase) {
-      await supabase
-        .from('ai_agent_tasks')
-        .insert({
-          agent_name: 'Daily 6AM Report Agent',
-          agent_role: 'Assistant',
-          task_title: `Daily Business Report (${data.dateRange.sinceDate})`,
-          status: 'Completed',
-          review_verdict: 'Approved',
-          notes: summaryText,
-        })
-        .catch(() => {});
-    }
-
-    logger.info('Daily 6 AM business report generated', {
-      scheduledAt: payload.timestamp,
-      timezone: payload.timezone,
-      summaryText,
+    const started = Date.now();
+    const eventKey = `daily_report_6am_${new Date(payload.timestamp).toISOString().slice(0, 10)}`;
+    await setAgentState('daily-report-agent', 'Daily 6 AM Business Report Agent', 'Processing', {
+      eventKey,
+      skillId: 'analytics',
+      summary: 'Generating 6 AM America/Toronto report',
     });
 
-    return { ok: true, summaryText, generatedAt: data.generatedAt };
+    try {
+      const data = await getCommandCentreData({ range: 'yesterday', mode: 'live' });
+
+      const summaryText =
+        `Daily 6 AM Report (${data.dateRange.label}): ` +
+        `Leads=${data.overview.totalLeads} (Hot=${data.overview.hotLeads}, Converted=${data.overview.convertedLeads}), ` +
+        `Bookings=${data.overview.totalBookings}, Revenue=$${data.overview.totalRevenue} ${data.currency}, ` +
+        `AdSpend=${data.overview.adAmountSpent !== null ? `$${data.overview.adAmountSpent}` : 'Disconnected'}.`;
+
+      if (supabase) {
+        await supabase
+          .from('ai_agent_tasks')
+          .insert({
+            agent_name: 'Daily 6AM Report Agent',
+            agent_role: 'Assistant',
+            task_title: `Daily Business Report (${data.dateRange.sinceDate})`,
+            status: 'Completed',
+            review_verdict: 'Approved',
+            notes: summaryText,
+          })
+          .catch(() => {});
+      }
+
+      await recordExecutionLog({
+        eventKey,
+        eventSource: 'trigger_cron_6am',
+        agentName: 'Daily 6 AM Business Report Agent',
+        skillId: 'analytics',
+        status: 'Completed',
+        usedFastPath: true,
+        tokensSaved: 500,
+        estimatedCostUsd: 0,
+        creatorOutput: { summaryText },
+        criticVerdict: 'Approved',
+        durationMs: Date.now() - started,
+      });
+
+      await setAgentState('daily-report-agent', 'Daily 6 AM Business Report Agent', 'Sleeping', {
+        eventKey,
+        skillId: 'analytics',
+        summary: `Sent 6 AM report (${data.dateRange.sinceDate}) — returned to Sleeping`,
+      });
+
+      logger.info('Daily 6 AM business report generated', {
+        scheduledAt: payload.timestamp,
+        timezone: payload.timezone,
+        summaryText,
+      });
+
+      return { ok: true, summaryText, generatedAt: data.generatedAt };
+    } catch (err: any) {
+      await setAgentState('daily-report-agent', 'Daily 6 AM Business Report Agent', 'Failed', {
+        eventKey,
+        skillId: 'analytics',
+        summary: err?.message || 'Daily report failed',
+      });
+      throw err;
+    }
   },
 });
 
 /**
- * Daily Ads Performance Monitor & Optimization Recommendations (9:00 AM America/Toronto)
- * Recommends actions only — NEVER changes budgets or publishes ads without client approval.
+ * 6-Hour Ads Performance Monitor & Supabase Cache Refresh (0 */6 * * * America/Toronto)
+ * Refreshes live Meta Ads + Social data every 6 hours, persists to Supabase command_centre_cache,
+ * and logs Critic recommendations as Awaiting Approval (NEVER changes budgets automatically).
  */
 export const adsPerformanceMonitorTask = schedules.task({
   id: 'ads-performance-monitor',
   cron: {
-    pattern: '0 9 * * *',
+    pattern: '0 */6 * * *',
     timezone: 'America/Toronto',
   },
   maxDuration: 120,
-  run: async () => {
-    const data = await getCommandCentreData({ range: '7d' });
-    const recs = data.ads?.recommendations || [];
+  retry: {
+    maxAttempts: 3,
+    minTimeoutInMs: 3000,
+    maxTimeoutInMs: 20000,
+    factor: 2,
+  },
+  run: async (payload) => {
+    const started = Date.now();
+    const hourBucket = new Date(payload.timestamp).toISOString().slice(0, 13);
+    const eventKey = `ads_monitor_6h_${hourBucket}`;
 
-    if (supabase && recs.length > 0) {
-      await supabase
-        .from('ai_agent_tasks')
-        .insert({
-          agent_name: 'Ads Optimization Critic',
-          agent_role: 'Critic',
-          task_title: `Meta Ads Review (${recs.length} recommendation${recs.length > 1 ? 's' : ''})`,
-          status: 'Pending Approval',
-          review_verdict: 'Pending',
-          notes: recs.map((r) => `${r.campaign}: ${r.text}`).join(' | '),
-        })
-        .catch(() => {});
-    }
-
-    logger.info('Ads performance monitor completed', {
-      adsStatus: data.ads?.status,
-      recommendationsCount: recs.length,
+    await setAgentState('ads-monitor-agent', 'Meta Ads Monitor & Auditor', 'Processing', {
+      eventKey,
+      skillId: 'campaign-auditing',
+      summary: 'Running 6-hour Meta Ads refresh & cache update',
     });
 
-    return { adsStatus: data.ads?.status, recommendations: recs };
+    try {
+      const data = await getCommandCentreData({ range: '30d', mode: 'live' });
+      const recs = data.ads?.recommendations || [];
+
+      if (supabase && recs.length > 0) {
+        await supabase
+          .from('ai_agent_tasks')
+          .insert({
+            agent_name: 'Ads Optimization Critic',
+            agent_role: 'Critic',
+            task_title: `6h Meta Ads Audit (${recs.length} recommendation${recs.length > 1 ? 's' : ''})`,
+            status: 'Pending Approval',
+            review_verdict: 'Awaiting Client Approval',
+            notes: recs.map((r) => `${r.campaign}: ${r.text}`).join(' | '),
+          })
+          .catch(() => {});
+      }
+
+      const finalStatus = recs.length > 0 ? 'Awaiting Approval' : 'Completed';
+      await recordExecutionLog({
+        eventKey,
+        eventSource: 'trigger_cron_6h',
+        agentName: 'Meta Ads Monitor & Auditor',
+        skillId: 'campaign-auditing',
+        status: finalStatus,
+        usedFastPath: true,
+        tokensSaved: 450,
+        estimatedCostUsd: 0,
+        creatorOutput: { adsStatus: data.ads?.status, recommendationsCount: recs.length },
+        criticVerdict: recs.length > 0 ? 'Awaiting Client Approval' : 'No Action Needed',
+        durationMs: Date.now() - started,
+      });
+
+      await setAgentState(
+        'ads-monitor-agent',
+        'Meta Ads Monitor & Auditor',
+        recs.length > 0 ? 'Awaiting Approval' : 'Sleeping',
+        {
+          eventKey,
+          skillId: 'campaign-auditing',
+          summary:
+            recs.length > 0
+              ? `Synced Meta Ads (${recs.length} recommendation awaiting approval)`
+              : 'Synced Meta Ads to Supabase cache — returned to Sleeping',
+        }
+      );
+
+      logger.info('6-hour Ads performance monitor completed', {
+        adsStatus: data.ads?.status,
+        recommendationsCount: recs.length,
+      });
+
+      return { adsStatus: data.ads?.status, recommendations: recs };
+    } catch (err: any) {
+      await setAgentState('ads-monitor-agent', 'Meta Ads Monitor & Auditor', 'Failed', {
+        eventKey,
+        skillId: 'campaign-auditing',
+        summary: err?.message || '6-hour ads sync failed',
+      });
+      throw err;
+    }
+  },
+});
+
+/**
+ * Event-Driven Dynamic Skill Executor (Wake -> Load Only Relevant Skill -> Creator/Critic -> Sleep)
+ */
+export const eventDrivenAgentTask = task({
+  id: 'event-driven-agent-executor',
+  maxDuration: 120,
+  retry: {
+    maxAttempts: 3,
+    minTimeoutInMs: 2000,
+    maxTimeoutInMs: 12000,
+    factor: 2,
+  },
+  run: async (payload: {
+    eventKey: string;
+    eventSource: string;
+    prompt: string;
+    skillId?: string;
+    budgetCad?: number;
+  }) => {
+    const result = await runCreatorCriticWorkflow({
+      skillId: payload.skillId || '',
+      prompt: payload.prompt,
+      eventKey: payload.eventKey,
+      eventSource: payload.eventSource || 'trigger_event',
+      budgetCad: payload.budgetCad || 0,
+      dryRun: false,
+    });
+    logger.info('Event-driven agent execution finished', result);
+    return result;
   },
 });
 
@@ -93,11 +228,18 @@ export const adsPerformanceMonitorTask = schedules.task({
 export const googleSheetsSyncTask = task({
   id: 'google-sheets-sync',
   maxDuration: 90,
+  retry: {
+    maxAttempts: 2,
+    minTimeoutInMs: 2000,
+    maxTimeoutInMs: 10000,
+    factor: 2,
+  },
   run: async (payload: { range?: string; from?: string; to?: string; spreadsheetId?: string } = {}) => {
     const data = await getCommandCentreData({
       range: payload.range || '30d',
       from: payload.from || '',
       to: payload.to || '',
+      mode: 'cached',
     });
     const result = await syncCommandCentreToGoogleSheets(data, payload.spreadsheetId || '');
     logger.info('Google Sheets sync task finished', result);

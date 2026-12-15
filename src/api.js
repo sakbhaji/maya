@@ -88,6 +88,17 @@ export const api = {
   sendInvoice: (id, body) =>
     request(`/api/invoices/${encodeURIComponent(id)}/send`, { method: 'POST', body: JSON.stringify(body) }),
 
+  listSkills: () => request('/api/skills'),
+  updateSkill: (id, body) =>
+    request(`/api/skills/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  testSkill: (id, body) =>
+    request(`/api/skills/${encodeURIComponent(id)}/test`, { method: 'POST', body: JSON.stringify(body) }),
+  resolveApproval: (taskId, decision) =>
+    request(`/api/skills/approvals/${encodeURIComponent(taskId)}`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
   getApps: () => request('/api/apps'),
   connectApp: (app) =>
     request('/api/apps/connect', {
