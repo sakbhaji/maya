@@ -37,6 +37,7 @@ import {
   Workflow,
 } from 'lucide-react';
 import { api } from '../api';
+import { GoogleWorkspaceSection } from './GoogleWorkspaceSection';
 
 // Strict Semantic Color System
 const COLORS = {
@@ -763,10 +764,14 @@ export function DashboardView({ onAskAI, onNavigate }) {
                   </div>
                 </div>
                 <button
-                  onClick={() => onNavigate('campaigns')}
+                  onClick={() =>
+                    onAskAI(
+                      'Maya, hamare top performing Meta Ads region ke liye ek naya AI Ad Campaign draft banao. Main poster attach karunga.'
+                    )
+                  }
                   className="inline-flex items-center gap-1 text-[11px] text-emerald-300 hover:text-emerald-200 underline cursor-pointer"
                 >
-                  Create AI Campaign for Top Region <ArrowUpRight className="w-3 h-3" />
+                  Create AI Campaign in MAYA Chat <ArrowUpRight className="w-3 h-3" />
                 </button>
               </div>
 
@@ -1394,6 +1399,9 @@ export function DashboardView({ onAskAI, onNavigate }) {
           )}
         </div>
       </section>
+
+      {/* SECTION 6: GOOGLE WORKSPACE & GROWTH HUB */}
+      <GoogleWorkspaceSection onAskAI={onAskAI} />
     </div>
   );
 }

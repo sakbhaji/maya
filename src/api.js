@@ -66,8 +66,27 @@ export const api = {
   createChatSession: (title) => request('/api/chat/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
   deleteChatSession: (id) => request(`/api/chat/sessions/${id}`, { method: 'DELETE' }),
   getChatMessages: (sessionId) => request(`/api/chat/sessions/${sessionId}/messages`),
-  sendChatMessage: (sessionId, message) =>
-    request('/api/chat/message', { method: 'POST', body: JSON.stringify({ sessionId, message }) }),
+  sendChatMessage: (sessionId, message, attachments = []) =>
+    request('/api/chat/message', { method: 'POST', body: JSON.stringify({ sessionId, message, attachments }) }),
+
+  getGoogleAuthUrl: () => request('/api/google/auth-url'),
+  getGoogleAccounts: () => request('/api/google/accounts'),
+  disconnectGoogleAccount: (email) =>
+    request(`/api/google/accounts/${encodeURIComponent(email)}`, { method: 'DELETE' }),
+  getGoogleOverview: (account = '') =>
+    request(`/api/google/overview${account ? `?account=${encodeURIComponent(account)}` : ''}`),
+  googleGmailAction: (body) =>
+    request('/api/google/gmail/action', { method: 'POST', body: JSON.stringify(body) }),
+  googleCalendarAction: (body) =>
+    request('/api/google/calendar/action', { method: 'POST', body: JSON.stringify(body) }),
+  googleTasksAction: (body) =>
+    request('/api/google/tasks/action', { method: 'POST', body: JSON.stringify(body) }),
+
+  listInvoices: () => request('/api/invoices'),
+  generateInvoice: (body) =>
+    request('/api/invoices/generate', { method: 'POST', body: JSON.stringify(body) }),
+  sendInvoice: (id, body) =>
+    request(`/api/invoices/${encodeURIComponent(id)}/send`, { method: 'POST', body: JSON.stringify(body) }),
 
   getApps: () => request('/api/apps'),
   connectApp: (app) =>

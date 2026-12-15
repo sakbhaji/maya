@@ -42,16 +42,25 @@ router.get('/sessions/:id/messages', async (req, res) => {
 
 router.post('/message', async (req, res) => {
   try {
-    const { sessionId, message } = req.body;
-    if (!message || !message.trim()) {
-      return res.status(400).json({ error: 'Message is required' });
+    const { sessionId, message, attachments = [] } = req.body || {};
+    const safeAttachments = Array.isArray(attachments) ? attachments.slice(0, 5) : [];
+    const trimmedMessage = String(message || '').trim();
+    if (!trimmedMessage && safeAttachments.length === 0) {
+      return res.status(400).json({ error: 'Message or attachment is required' });
     }
+
+    const attachmentLabel =
+      safeAttachments.length > 0
+        ? `\n\n[Attached: ${safeAttachments.map((a) => a.name || a.mimeType || 'file').join(', ')}]`
+        : '';
+    const displayMessage = (trimmedMessage || 'Please review the attached file(s).') + attachmentLabel;
 
     let activeSessionId = sessionId;
     let isNewSession = false;
 
     if (!activeSessionId) {
-      const title = message.trim().slice(0, 48) + (message.trim().length > 48 ? '...' : '');
+      const seedTitle = trimmedMessage || safeAttachments[0]?.name || 'New Chat';
+      const title = seedTitle.slice(0, 48) + (seedTitle.length > 48 ? '...' : '');
       const created = await db.createChatSession(title);
       activeSessionId = created.id;
       isNewSession = true;
@@ -59,12 +68,17 @@ router.post('/message', async (req, res) => {
 
     const history = await db.getChatMessages(activeSessionId);
     if (!isNewSession && history.length === 0) {
-      const title = message.trim().slice(0, 48) + (message.trim().length > 48 ? '...' : '');
+      const seedTitle = trimmedMessage || safeAttachments[0]?.name || 'New Chat';
+      const title = seedTitle.slice(0, 48) + (seedTitle.length > 48 ? '...' : '');
       await db.updateChatSessionTitle(activeSessionId, title);
     }
 
-    const userMsg = await db.saveChatMessage(activeSessionId, 'user', message.trim(), []);
-    const aiResult = await runAIAssistant(history, message.trim());
+    const userMsg = await db.saveChatMessage(activeSessionId, 'user', displayMessage, []);
+    const aiResult = await runAIAssistant(
+      history,
+      trimmedMessage || 'Please review the attached file(s) and tell me how you can help.',
+      safeAttachments
+    );
     const assistantMsg = await db.saveChatMessage(
       activeSessionId,
       'assistant',

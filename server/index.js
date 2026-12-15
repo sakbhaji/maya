@@ -9,6 +9,7 @@ import {
   isDeepgramConfigured,
   isElevenLabsConfigured,
   isGeminiConfigured,
+  isGoogleOAuthConfigured,
   isMetaAIConfigured,
   isPlivoConfigured,
   isSupabaseConfigured,
@@ -26,6 +27,8 @@ import followupsRoutes from './routes/followups.js';
 import sainikCallsRoutes from './routes/sainikCalls.js';
 import metaWebhookRoutes from './routes/metaWebhook.js';
 import campaignsRoutes from './routes/campaigns.js';
+import googleWorkspaceRoutes from './routes/googleWorkspace.js';
+import invoicesRoutes from './routes/invoices.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,7 +39,7 @@ const app = express();
 app.use(cors());
 app.use(
   express.json({
-    limit: '10mb',
+    limit: '15mb',
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
@@ -56,6 +59,8 @@ app.use('/api/followups', followupsRoutes);
 app.use('/api/sainik-calls', sainikCallsRoutes);
 app.use('/api/webhooks/meta', metaWebhookRoutes);
 app.use('/api/campaigns', campaignsRoutes);
+app.use('/api/google', googleWorkspaceRoutes);
+app.use('/api/invoices', invoicesRoutes);
 
 // Public legal pages (no authentication required, works in both Vercel and standalone Node)
 const legalPages = {

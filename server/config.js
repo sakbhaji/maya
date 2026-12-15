@@ -52,6 +52,13 @@ export const config = {
   triggerSecretKey: (process.env.TRIGGER_SECRET_KEY || '').trim(),
   triggerProjectRef: (process.env.TRIGGER_PROJECT_REF || 'proj_znaedkisasrilkjdoktw').trim(),
   triggerWorkflowsEnabled: String(process.env.TRIGGER_WORKFLOWS_ENABLED || '').toLowerCase() === 'true',
+  googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+  googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || '').trim(),
+  googleRedirectUri: (process.env.GOOGLE_REDIRECT_URI || '').trim(),
+  googleTokenEncryptionKey: (process.env.GOOGLE_TOKEN_ENCRYPTION_KEY || '').trim(),
+  googleAdsDeveloperToken: (process.env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim(),
+  googleAdsCustomerId: (process.env.GOOGLE_ADS_CUSTOMER_ID || '').replace(/-/g, '').trim(),
+  ga4PropertyId: (process.env.GA4_PROPERTY_ID || '').trim(),
 };
 
 export const isSupabaseConfigured = Boolean(
@@ -95,4 +102,8 @@ export const isWhatsAppConfigured = Boolean(
 
 export const isTriggerConfigured = Boolean(
   config.triggerSecretKey && !config.triggerSecretKey.includes('your-trigger')
+);
+
+export const isGoogleOAuthConfigured = Boolean(
+  config.googleClientId && config.googleClientSecret
 );

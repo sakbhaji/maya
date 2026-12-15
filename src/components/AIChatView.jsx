@@ -6,40 +6,48 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
-  Plane,
-  Users,
-  FileCheck2,
+  Mail,
+  FileText,
+  Megaphone,
   Mic,
   Square,
   Volume2,
   VolumeX,
+  Paperclip,
+  X,
+  Image as ImageIcon,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { api } from '../api';
 import { GlowingOrb } from './GlowingOrb';
 
 const QUICK_PROMPTS = [
   {
-    icon: TrendingUp,
-    label: 'Monthly Revenue',
-    prompt: 'Maya, Guruji Travel ka revenue, profit aur top services ka quick breakdown do.',
+    icon: Mail,
+    label: "Today's Important Emails",
+    prompt: "Maya, aaj ke important emails batao aur kitne promotional/unnecessary emails delete karne layak hain?",
   },
   {
-    icon: Users,
-    label: 'Hot FB/WA Leads',
-    prompt: 'Saari Hot leads dikhao jo Facebook aur WhatsApp se aayi hain.',
-  },
-  {
-    icon: Plane,
-    label: 'Add Flight Lead',
+    icon: Megaphone,
+    label: 'Create AI Ad Campaign',
     prompt:
-      'Maya, WhatsApp se Jaspreet Kaur ki Hot lead aayi hai Toronto se New Delhi flight ke liye January 2027 me, budget 2100 CAD hai.',
+      'Maya, Toronto se India flights ke liye ek naya Meta AI ad campaign draft banao (budget 20 CAD/day). Main poster attach kar raha hoon.',
   },
   {
-    icon: FileCheck2,
-    label: 'Pending Visas',
-    prompt: 'Kaunse Visa applications abhi In Progress ya Pending Docs me hain?',
+    icon: FileText,
+    label: 'Create PDF Invoice',
+    prompt:
+      'Maya, Harpreet Singh ke liye Toronto to Delhi flight ticket (1450 CAD) ka PDF invoice banao aur email/WhatsApp delivery options do.',
+  },
+  {
+    icon: TrendingUp,
+    label: 'Summarize Business Today',
+    prompt: 'Maya, aaj ka poora Guruji Travel business summary do — leads, Meta Ads, Gmail, Calendar aur Google tasks.',
   },
 ];
+
+const ACCEPTED_FILE_TYPES =
+  '.jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.txt,.csv,.xlsx,.xls,image/*,application/pdf,text/plain,text/csv';
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -72,23 +80,52 @@ function renderFormattedText(text) {
     const isBullet = trimmed.startsWith('- ') || trimmed.startsWith('* ');
     const content = isBullet ? trimmed.slice(2) : line;
 
-    const parts = content.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, j) => {
-      if (part.startsWith('**') && part.endsWith('**')) {
-        return (
-          <strong key={j} className="font-semibold text-white">
-            {part.slice(2, -2)}
-          </strong>
-        );
-      }
-      if (part.startsWith('`') && part.endsWith('`')) {
-        return (
-          <code key={j} className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-xs">
-            {part.slice(1, -1)}
-          </code>
-        );
-      }
-      return <React.Fragment key={j}>{part}</React.Fragment>;
-    });
+    const parts = content
+      .split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s)]+)/g)
+      .map((part, j) => {
+        if (part.startsWith('**') && part.endsWith('**')) {
+          return (
+            <strong key={j} className="font-semibold text-white">
+              {part.slice(2, -2)}
+            </strong>
+          );
+        }
+        if (part.startsWith('`') && part.endsWith('`')) {
+          return (
+            <code key={j} className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-xs">
+              {part.slice(1, -1)}
+            </code>
+          );
+        }
+        const mdLink = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+        if (mdLink) {
+          return (
+            <a
+              key={j}
+              href={mdLink[2]}
+              target="_blank"
+              rel="noreferrer"
+              className="text-lime-300 underline hover:text-lime-200 break-all"
+            >
+              {mdLink[1]}
+            </a>
+          );
+        }
+        if (/^https?:\/\/[^\s)]+$/.test(part)) {
+          return (
+            <a
+              key={j}
+              href={part}
+              target="_blank"
+              rel="noreferrer"
+              className="text-lime-300 underline hover:text-lime-200 break-all"
+            >
+              {part}
+            </a>
+          );
+        }
+        return <React.Fragment key={j}>{part}</React.Fragment>;
+      });
 
     if (isBullet) {
       return (
@@ -107,11 +144,30 @@ function renderFormattedText(text) {
   });
 }
 
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function readFileAsText(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || '').slice(0, 8000));
+    reader.onerror = () => resolve('');
+    reader.readAsText(file);
+  });
+}
+
 export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutated }) {
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
@@ -122,6 +178,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
   const [speaking, setSpeaking] = useState(false);
 
   const scrollRef = useRef(null);
+  const fileInputRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const audioPlayerRef = useRef(null);
@@ -195,11 +252,43 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
       await audio.play();
     } catch (err) {
       setSpeaking(false);
-      // Only show error if user explicitly clicked speak or voice keys missing
       if (!err.message.includes('not configured')) {
         setError(err.message);
       }
     }
+  };
+
+  const handleFileSelect = async (e) => {
+    const files = Array.from(e.target.files || []).slice(0, 4);
+    e.target.value = '';
+    if (files.length === 0) return;
+    setError('');
+
+    const processed = [];
+    for (const file of files) {
+      if (file.size > 8 * 1024 * 1024) {
+        setError(`"${file.name}" is larger than 8 MB. Please upload a smaller file.`);
+        continue;
+      }
+      const isTextLike =
+        file.type.startsWith('text/') ||
+        /\.(txt|csv|json|md)$/i.test(file.name);
+      const dataUrl = await readFileAsDataUrl(file);
+      const textContent = isTextLike ? await readFileAsText(file) : '';
+      processed.push({
+        id: `${file.name}-${Date.now()}-${Math.random()}`,
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        dataUrl,
+        textContent,
+      });
+    }
+    setAttachments((prev) => [...prev, ...processed].slice(0, 5));
+  };
+
+  const removeAttachment = (id) => {
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
   const toggleRecording = async () => {
@@ -249,7 +338,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-    } catch (err) {
+    } catch {
       setError('Microphone permission denied or unavailable.');
     }
   };
@@ -258,6 +347,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
     stopSpeaking();
     setActiveSessionId(null);
     setMessages([]);
+    setAttachments([]);
     setError('');
     setInput('');
   };
@@ -278,24 +368,37 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
 
   const handleSend = async (customText, fromVoice = false) => {
     const text = (customText ?? input).trim();
-    if (!text || sending) return;
+    const currentFiles = [...attachments];
+    if ((!text && currentFiles.length === 0) || sending) return;
 
     stopSpeaking();
     setError('');
     setInput('');
+    setAttachments([]);
     setSending(true);
+
+    const previewText =
+      (text || 'Please review the attached file(s).') +
+      (currentFiles.length > 0 ? `\n\n[Attached: ${currentFiles.map((f) => f.name).join(', ')}]` : '');
 
     const tempUserMsg = {
       id: `temp-${Date.now()}`,
       role: 'user',
-      content: text,
+      content: previewText,
       actions_json: [],
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, tempUserMsg]);
 
     try {
-      const res = await api.sendChatMessage(activeSessionId, text);
+      const payloadAttachments = currentFiles.map(({ name, mimeType, size, dataUrl, textContent }) => ({
+        name,
+        mimeType,
+        size,
+        dataUrl,
+        textContent,
+      }));
+      const res = await api.sendChatMessage(activeSessionId, text, payloadAttachments);
       if (!activeSessionId) {
         setActiveSessionId(res.sessionId);
       }
@@ -315,6 +418,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
       setError(err.message);
       setMessages((prev) => prev.filter((m) => m.id !== tempUserMsg.id));
       setInput(text);
+      setAttachments(currentFiles);
     } finally {
       setSending(false);
     }
@@ -327,14 +431,57 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
     }
   };
 
+  const renderAttachmentChips = () => {
+    if (attachments.length === 0) return null;
+    return (
+      <div className="flex flex-wrap gap-2 mb-2.5">
+        {attachments.map((att) => {
+          const isImg = att.mimeType.startsWith('image/');
+          const isSheet = /\.(csv|xlsx|xls)$/i.test(att.name);
+          return (
+            <div
+              key={att.id}
+              className="inline-flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-xs text-emerald-100"
+            >
+              {isImg ? (
+                <img src={att.dataUrl} alt={att.name} className="w-6 h-6 rounded object-cover" />
+              ) : isSheet ? (
+                <FileSpreadsheet className="w-4 h-4 text-lime-300" />
+              ) : (
+                <FileText className="w-4 h-4 text-emerald-300" />
+              )}
+              <span className="max-w-[160px] truncate">{att.name}</span>
+              <button
+                type="button"
+                onClick={() => removeAttachment(att.id)}
+                className="text-zinc-400 hover:text-rose-300 cursor-pointer"
+                title="Remove file"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   const isEmpty = messages.length === 0;
   const orbActive = sending || recording || transcribing || speaking;
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-[1fr_310px] gap-4 h-[calc(100vh-116px)] min-h-[620px]">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={ACCEPTED_FILE_TYPES}
+        onChange={handleFileSelect}
+        className="hidden"
+      />
+
       {/* Center Main AI Canvas */}
       <section className="glass-panel rounded-[26px] relative overflow-hidden flex flex-col">
-        {/* Soft luxury emerald ambient glow */}
         <div className="pointer-events-none absolute -top-24 -left-16 w-96 h-96 rounded-full bg-emerald-500/12 blur-[100px]" />
         <div className="pointer-events-none absolute bottom-0 right-10 w-80 h-80 rounded-full bg-lime-400/8 blur-[100px]" />
 
@@ -344,12 +491,11 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
             <GlowingOrb size="sm" thinking={orbActive} />
             <span className="text-xs font-semibold text-white tracking-wide">MAYA</span>
             <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/20">
-              Guruji Travel AI
+              JARVIS Command AI
             </span>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Voice Mode Toggle */}
             <button
               type="button"
               onClick={() => {
@@ -367,7 +513,6 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
               <span className="hidden sm:inline">{speaking ? 'Speaking...' : voiceMode ? 'Voice On' : 'Voice Off'}</span>
             </button>
 
-            {/* Blinking Signal Band */}
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.03] border border-white/[0.06]">
               <span className="relative flex h-2 w-2">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
@@ -391,12 +536,13 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
             <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white text-center tracking-tight">
               {getGreeting()}, Pankaj Ji!
             </h1>
-            <p className="text-sm sm:text-base text-zinc-400 mt-1.5 text-center max-w-md">
-              Main Maya hoon, aapki personal business assistant. Aaj Guruji Travel ke business mein kya help karun?
+            <p className="text-sm sm:text-base text-zinc-400 mt-1.5 text-center max-w-lg">
+              Manage Google Workspace, create AI Ad Campaigns (attach JPG/PNG posters), generate &amp; send PDF Invoices, or upload Documents &amp; Spreadsheets right here.
             </p>
 
             {/* Centered Luxury Prompt Box */}
-            <div className="w-full max-w-2xl mt-8 rounded-2xl bg-[#09100C]/90 border border-white/[0.09] p-4 shadow-[0_20px_50px_-20px_rgba(0,0,0,0.9)] focus-within:border-emerald-400/40 transition">
+            <div className="w-full max-w-2xl mt-7 rounded-2xl bg-[#09100C]/90 border border-white/[0.09] p-4 shadow-[0_20px_50px_-20px_rgba(0,0,0,0.9)] focus-within:border-emerald-400/40 transition">
+              {renderAttachmentChips()}
               <div className="flex items-start gap-2.5">
                 <Sparkles className="w-4 h-4 text-lime-300 mt-1 shrink-0" />
                 <textarea
@@ -409,7 +555,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                       ? 'Listening... tap mic to send to MAYA'
                       : transcribing
                       ? 'Understanding your voice...'
-                      : "Type or tap the mic to talk with MAYA in English, Hindi, Hinglish, or Punjabi..."
+                      : 'Ask MAYA, attach a poster/PDF/sheet, create an invoice, or check Google Workspace...'
                   }
                   className="w-full bg-transparent text-sm text-zinc-100 placeholder-zinc-500 resize-none focus:outline-none"
                 />
@@ -436,6 +582,16 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={sending}
+                    title="Attach Image (JPG/PNG), PDF, Doc, or Spreadsheet"
+                    className="w-10 h-10 rounded-full flex items-center justify-center border bg-white/[0.04] border-white/[0.1] text-zinc-300 hover:text-lime-300 hover:border-emerald-400/40 transition cursor-pointer"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={toggleRecording}
                     disabled={sending || transcribing}
                     title={recording ? 'Stop & send voice' : 'Talk to MAYA'}
@@ -451,7 +607,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                   <button
                     type="button"
                     onClick={() => handleSend()}
-                    disabled={!input.trim() || sending}
+                    disabled={(!input.trim() && attachments.length === 0) || sending}
                     className="w-10 h-10 rounded-full bg-gradient-to-br from-lime-400 to-emerald-500 text-zinc-950 flex items-center justify-center shadow-[0_0_24px_rgba(74,222,128,0.45)] hover:brightness-110 disabled:opacity-40 transition cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
@@ -472,10 +628,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
               {messages.map((msg) => {
                 const isUser = msg.role === 'user';
                 return (
-                  <div
-                    key={msg.id}
-                    className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
-                  >
+                  <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                     <div
                       className={`group relative max-w-[85%] sm:max-w-[78%] rounded-2xl px-4 py-3 text-sm ${
                         isUser
@@ -484,6 +637,18 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                       }`}
                     >
                       <div className="space-y-1">{renderFormattedText(msg.content)}</div>
+                      {!isUser && Array.isArray(msg.actions_json) && msg.actions_json.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2 border-t border-white/[0.06]">
+                          {msg.actions_json.map((a, idx) => (
+                            <span
+                              key={idx}
+                              className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-400/20 text-emerald-300"
+                            >
+                              {a.summary || a.tool}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {!isUser && (
                         <button
                           type="button"
@@ -523,7 +688,17 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
 
             {/* Bottom Docked Input Bar */}
             <div className="relative z-10 p-4 border-t border-white/[0.06] bg-[#070C09]/80">
+              {renderAttachmentChips()}
               <div className="flex items-end gap-2.5 rounded-2xl bg-[#0B120E] border border-white/[0.09] px-4 py-2.5 focus-within:border-emerald-400/40 transition">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending}
+                  title="Attach Image, PDF, Doc, or Spreadsheet"
+                  className="w-9 h-9 rounded-full flex items-center justify-center border bg-white/[0.04] border-white/[0.1] text-zinc-300 hover:text-lime-300 hover:border-emerald-400/40 transition cursor-pointer shrink-0"
+                >
+                  <Paperclip className="w-4 h-4" />
+                </button>
                 <textarea
                   rows={1}
                   value={input}
@@ -534,7 +709,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                       ? 'Listening... tap mic to send'
                       : transcribing
                       ? 'Transcribing...'
-                      : 'Ask MAYA or tap mic to talk...'
+                      : 'Ask MAYA, attach a poster/PDF/sheet, or tap mic...'
                   }
                   className="flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 resize-none focus:outline-none py-1.5 max-h-32"
                 />
@@ -554,7 +729,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                 <button
                   type="button"
                   onClick={() => handleSend()}
-                  disabled={!input.trim() || sending}
+                  disabled={(!input.trim() && attachments.length === 0) || sending}
                   className="w-9 h-9 rounded-full bg-gradient-to-br from-lime-400 to-emerald-500 text-zinc-950 flex items-center justify-center shadow-[0_0_20px_rgba(74,222,128,0.4)] hover:brightness-110 disabled:opacity-40 transition cursor-pointer shrink-0"
                 >
                   <Send className="w-4 h-4" />
@@ -601,9 +776,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <MessageSquare
-                            className={`w-4 h-4 shrink-0 ${
-                              active ? 'text-lime-300' : 'text-zinc-500'
-                            }`}
+                            className={`w-4 h-4 shrink-0 ${active ? 'text-lime-300' : 'text-zinc-500'}`}
                           />
                           <span className="text-xs truncate">{session.title}</span>
                         </div>

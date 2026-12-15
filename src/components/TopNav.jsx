@@ -3,7 +3,6 @@ import { Compass, RefreshCw } from 'lucide-react';
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard' },
-  { id: 'campaigns', label: 'AI Campaigns' },
   { id: 'chat', label: 'AI Chat' },
   { id: 'bookings', label: 'Bookings' },
   { id: 'leads', label: 'Leads' },

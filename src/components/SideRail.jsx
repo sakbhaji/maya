@@ -2,7 +2,6 @@ import React from 'react';
 import {
   BarChart3,
   CalendarClock,
-  Megaphone,
   MessageSquareText,
   Plane,
   Users,
@@ -12,7 +11,6 @@ import {
 
 const RAIL_ITEMS = [
   { id: 'dashboard', icon: BarChart3, label: 'Dashboard' },
-  { id: 'campaigns', icon: Megaphone, label: 'AI Campaigns' },
   { id: 'chat', icon: MessageSquareText, label: 'AI Chat' },
   { id: 'bookings', icon: Plane, label: 'Bookings' },
   { id: 'leads', icon: Users, label: 'FB & WA Leads' },
