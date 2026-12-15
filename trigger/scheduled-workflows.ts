@@ -98,7 +98,7 @@ export const dailyBusinessReport6am = schedules.task({
 });
 
 /**
- * 6-Hour Ads Performance Monitor & Supabase Cache Refresh (0 */6 * * * America/Toronto)
+ * 6-Hour Ads Performance Monitor & Supabase Cache Refresh (every 6 hours, America/Toronto)
  * Refreshes live Meta Ads + Social data every 6 hours, persists to Supabase command_centre_cache,
  * and logs Critic recommendations as Awaiting Approval (NEVER changes budgets automatically).
  */
