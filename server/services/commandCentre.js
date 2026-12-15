@@ -188,15 +188,15 @@ async function fetchMetaAdsData(dateRange) {
 
   const regionInsightsUrl =
     `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
-    `?level=account&breakdowns=region&time_range=${timeRangeParam}&fields=region,country,spend,impressions,clicks,reach,actions&limit=25`;
+    `?level=account&breakdowns=region&time_range=${timeRangeParam}&fields=spend,impressions,clicks,reach,actions&limit=25`;
 
   const ageGenderInsightsUrl =
     `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
-    `?level=account&breakdowns=age,gender&time_range=${timeRangeParam}&fields=age,gender,spend,impressions,clicks,reach,actions&limit=30`;
+    `?level=account&breakdowns=age,gender&time_range=${timeRangeParam}&fields=spend,impressions,clicks,reach,actions&limit=30`;
 
   const platformInsightsUrl =
     `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
-    `?level=account&breakdowns=publisher_platform&time_range=${timeRangeParam}&fields=publisher_platform,spend,impressions,clicks,reach,actions&limit=10`;
+    `?level=account&breakdowns=publisher_platform&time_range=${timeRangeParam}&fields=spend,impressions,clicks,reach,actions&limit=10`;
 
   try {
     const [campRes, insRes, dailyRes, regionRes, ageGenderRes, platformRes] = await Promise.all([
