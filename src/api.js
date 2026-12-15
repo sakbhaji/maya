@@ -27,10 +27,24 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  runTriggerDevTest: (message = '') =>
+    request('/api/dashboard/trigger-test', {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
   getCommandCentreExportUrl: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return `/api/dashboard/export${qs ? `?${qs}` : ''}`;
   },
+
+  listCampaignDrafts: () => request('/api/campaigns'),
+  generateCampaignDraft: (body) =>
+    request('/api/campaigns/generate', { method: 'POST', body: JSON.stringify(body) }),
+  approveCampaignDraft: (id, body) =>
+    request(`/api/campaigns/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   getBookings: (params = {}) => {
     const qs = new URLSearchParams(params).toString();

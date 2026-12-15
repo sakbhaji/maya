@@ -33,6 +33,8 @@ import {
   XCircle,
   ArrowUpRight,
   Radio,
+  Globe,
+  Workflow,
 } from 'lucide-react';
 import { api } from '../api';
 
@@ -174,6 +176,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
   const [busyCampaign, setBusyCampaign] = useState('');
   const [syncNotice, setSyncNotice] = useState(null);
   const [syncingSheets, setSyncingSheets] = useState(false);
+  const [runningTriggerTest, setRunningTriggerTest] = useState(false);
 
   const loadData = useCallback(
     async (silent = false) => {
@@ -261,11 +264,43 @@ export function DashboardView({ onAskAI, onNavigate }) {
     );
   }
 
+  const handleRunTriggerTest = async () => {
+    setRunningTriggerTest(true);
+    setSyncNotice(null);
+    try {
+      const res = await api.runTriggerDevTest('Dashboard verification ping');
+      setSyncNotice({
+        type: res.triggered ? 'success' : 'error',
+        text: res.triggered
+          ? `Trigger.dev dev-test-task dispatched (Run ID: ${res.runId}). Refreshing runs...`
+          : res.error || 'Failed to dispatch Trigger.dev test task.',
+      });
+      setTimeout(() => loadData(true), 1500);
+    } catch (err) {
+      setSyncNotice({ type: 'error', text: err.message });
+    } finally {
+      setRunningTriggerTest(false);
+    }
+  };
+
   const overview = cc?.overview || {};
-  const ads = cc?.ads || { status: 'disconnected', summary: {}, campaigns: [], dailySpend: [], recommendations: [] };
+  const ads = cc?.ads || {
+    status: 'disconnected',
+    summary: {},
+    campaigns: [],
+    dailySpend: [],
+    recommendations: [],
+    demographics: { regions: [], ageGender: [], platforms: [] },
+  };
   const comm = cc?.communication || { enquiries: {}, comments: {}, dms: {}, channelDistribution: [] };
   const fc = cc?.followUpCalling || { followUps: {}, calling: {}, interestedCustomers: [], attentionCustomers: [] };
   const ai = cc?.aiActivity || { agents: [], recentTasks: [] };
+  const triggerDev = cc?.triggerDev || {
+    projectRef: 'proj_znaedkisasrilkjdoktw',
+    status: 'disconnected',
+    summary: { running: 0, completed: 0, scheduled: 0, failed: 0, awaitingApproval: 0 },
+    runs: [],
+  };
   const integrations = cc?.integrations || {};
 
   return (
@@ -383,6 +418,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
               <StatusPill status={integrations.email} label="Email" />
               <StatusPill status={integrations.aiCalling} label="AI Calling" />
               <StatusPill status={integrations.googleSheets} label="Sheets" />
+              <StatusPill status={integrations.triggerDev} label="Trigger.dev" />
             </div>
           </div>
 
@@ -714,6 +750,96 @@ export function DashboardView({ onAskAI, onNavigate }) {
                 </table>
               </div>
             )}
+
+            {/* Audience Demographics — Top Performing Regions, Age/Gender & Platform Split */}
+            <div className="rounded-2xl bg-white/[0.02] border border-white/[0.06] p-4 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5 text-emerald-400" /> Audience Demographics (Where Best Results Come From)
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">
+                    Live Meta Ads breakdowns by Region, Age/Gender & Platform — ranked by Leads & Clicks
+                  </div>
+                </div>
+                <button
+                  onClick={() => onNavigate('campaigns')}
+                  className="inline-flex items-center gap-1 text-[11px] text-emerald-300 hover:text-emerald-200 underline cursor-pointer"
+                >
+                  Create AI Campaign for Top Region <ArrowUpRight className="w-3 h-3" />
+                </button>
+              </div>
+
+              {(!ads.demographics?.regions?.length && !ads.demographics?.ageGender?.length && !ads.demographics?.platforms?.length) ? (
+                <div className="text-xs text-zinc-500 py-5 text-center">
+                  No demographic breakdown data returned by Meta Ads for this date range yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+                  <div className="rounded-xl bg-black/30 border border-white/[0.05] p-3.5">
+                    <div className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wider mb-2.5">
+                      Top Performing Regions
+                    </div>
+                    <div className="space-y-2">
+                      {(ads.demographics?.regions || []).slice(0, 6).map((r) => (
+                        <div key={r.label} className="flex items-center justify-between text-xs border-b border-white/[0.04] pb-1.5 last:border-0">
+                          <div className="min-w-0 pr-2">
+                            <div className="text-zinc-100 font-medium truncate">{r.label}</div>
+                            <div className="text-[10px] text-zinc-500">
+                              {r.clicks} clicks • {r.ctr}% CTR • ${r.spend.toFixed(2)}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-emerald-400 font-bold tabular-nums">{r.leads} leads</div>
+                            <div className="text-[10px] text-zinc-400 tabular-nums">
+                              {r.costPerLead !== null ? `$${r.costPerLead.toFixed(2)}/lead` : '—'}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-black/30 border border-white/[0.05] p-3.5">
+                    <div className="text-[11px] font-semibold text-blue-300 uppercase tracking-wider mb-2.5">
+                      Age & Gender Performance
+                    </div>
+                    <div className="h-[185px] w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={(ads.demographics?.ageGender || []).slice(0, 6)} layout="vertical">
+                          <CartesianGrid stroke="rgba(255,255,255,0.04)" horizontal={false} />
+                          <XAxis type="number" stroke="#71717a" fontSize={10} tickLine={false} axisLine={false} />
+                          <YAxis type="category" dataKey="label" stroke="#a1a1aa" fontSize={10} width={82} tickLine={false} axisLine={false} />
+                          <Tooltip content={<DarkTooltip />} />
+                          <Bar dataKey="clicks" name="Clicks" fill={COLORS.blue} radius={[0, 4, 4, 0]} />
+                          <Bar dataKey="leads" name="Leads" fill={COLORS.green} radius={[0, 4, 4, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-black/30 border border-white/[0.05] p-3.5">
+                    <div className="text-[11px] font-semibold text-purple-300 uppercase tracking-wider mb-2.5">
+                      Platform Breakdown (FB vs IG)
+                    </div>
+                    <div className="space-y-2.5">
+                      {(ads.demographics?.platforms || []).map((p) => (
+                        <div key={p.label} className="rounded-lg bg-white/[0.025] border border-white/[0.05] p-2.5 text-xs">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-white">{p.label}</span>
+                            <span className="text-emerald-400 font-bold tabular-nums">{p.leads} leads</span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-zinc-400 mt-1">
+                            <span>{p.clicks} clicks • {p.ctr}% CTR</span>
+                            <span className="tabular-nums text-zinc-200">${p.spend.toFixed(2)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* AI Ad Recommendations */}
             <div className="rounded-2xl bg-purple-500/[0.06] border border-purple-500/20 p-4">
@@ -1170,6 +1296,102 @@ export function DashboardView({ onAskAI, onNavigate }) {
               <StatusPill status={ag.status} />
             </div>
           ))}
+        </div>
+
+        {/* Trigger.dev Event-Driven Workflow Engine */}
+        <div className="rounded-2xl bg-white/[0.02] border border-purple-500/20 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-semibold text-white flex items-center gap-2">
+                <Workflow className="w-4 h-4 text-purple-400" />
+                Trigger.dev Background Workflows
+                <span className="text-[10px] font-mono text-zinc-400 px-2 py-0.5 rounded bg-black/40 border border-white/[0.07]">
+                  {triggerDev.projectRef}
+                </span>
+              </div>
+              <div className="text-[11px] text-zinc-400 mt-0.5">
+                Event-driven execution (idle when no work) • 6 AM America/Toronto daily reports • Automatic retries & idempotency
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <StatusPill
+                status={triggerDev.status}
+                label={triggerDev.status === 'connected' ? 'Trigger.dev Live' : 'Trigger.dev Pending'}
+              />
+              <button
+                onClick={handleRunTriggerTest}
+                disabled={runningTriggerTest}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/35 text-purple-200 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+              >
+                <Play className="w-3 h-3" />
+                {runningTriggerTest ? 'Triggering...' : 'Run Dev Test Task'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div className="rounded-xl bg-blue-500/[0.07] border border-blue-500/20 p-3">
+              <div className="text-[10px] uppercase text-blue-300">Running</div>
+              <div className="text-lg font-bold text-white mt-0.5 tabular-nums">{triggerDev.summary?.running ?? 0}</div>
+            </div>
+            <div className="rounded-xl bg-emerald-500/[0.07] border border-emerald-500/20 p-3">
+              <div className="text-[10px] uppercase text-emerald-300">Completed</div>
+              <div className="text-lg font-bold text-white mt-0.5 tabular-nums">{triggerDev.summary?.completed ?? 0}</div>
+            </div>
+            <div className="rounded-xl bg-purple-500/[0.07] border border-purple-500/20 p-3">
+              <div className="text-[10px] uppercase text-purple-300">Scheduled</div>
+              <div className="text-lg font-bold text-white mt-0.5 tabular-nums">{triggerDev.summary?.scheduled ?? 0}</div>
+            </div>
+            <div className="rounded-xl bg-red-500/[0.07] border border-red-500/20 p-3">
+              <div className="text-[10px] uppercase text-red-300">Failed</div>
+              <div className="text-lg font-bold text-white mt-0.5 tabular-nums">{triggerDev.summary?.failed ?? 0}</div>
+            </div>
+            <div className="rounded-xl bg-orange-500/[0.07] border border-orange-500/20 p-3">
+              <div className="text-[10px] uppercase text-orange-300">Awaiting Approval</div>
+              <div className="text-lg font-bold text-white mt-0.5 tabular-nums">{triggerDev.summary?.awaitingApproval ?? 0}</div>
+            </div>
+          </div>
+
+          {triggerDev.status !== 'connected' ? (
+            <div className="text-xs text-zinc-400 bg-black/30 rounded-xl p-3 border border-white/[0.05]">
+              {triggerDev.reason || 'Add TRIGGER_SECRET_KEY in Vercel and run npx trigger.dev@latest dev to see live execution logs.'}
+            </div>
+          ) : triggerDev.runs?.length === 0 ? (
+            <div className="text-xs text-zinc-500 text-center py-3">
+              Connected to Trigger.dev. Click <strong>Run Dev Test Task</strong> above to verify your first background run.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-white/[0.07] text-zinc-400">
+                    <th className="pb-2 font-medium">Task</th>
+                    <th className="pb-2 font-medium">Status</th>
+                    <th className="pb-2 font-medium">Run ID</th>
+                    <th className="pb-2 font-medium text-right">Duration</th>
+                    <th className="pb-2 font-medium text-right">Created</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/[0.05]">
+                  {triggerDev.runs.slice(0, 8).map((r) => (
+                    <tr key={r.id} className="hover:bg-white/[0.02]">
+                      <td className="py-2 pr-3 text-white font-medium font-mono text-[11px]">{r.taskIdentifier}</td>
+                      <td className="py-2 pr-3">
+                        <StatusPill status={r.bucket === 'running' ? 'active' : r.bucket} label={r.status} />
+                      </td>
+                      <td className="py-2 pr-3 text-zinc-400 font-mono text-[11px]">{r.id}</td>
+                      <td className="py-2 pr-3 text-right text-zinc-300 tabular-nums">
+                        {r.durationMs ? formatLatency(r.durationMs) : '—'}
+                      </td>
+                      <td className="py-2 text-right text-zinc-400">
+                        {r.createdAt ? new Date(r.createdAt).toLocaleString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </section>
     </div>

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import { config } from '../config.js';
 import { processMetaWebhookPayload } from '../services/metaAutoReply.js';
+import { isTriggerConfigured, triggerTask } from '../services/triggerClient.js';
 
 const router = express.Router();
 
@@ -62,7 +63,29 @@ router.post('/', async (req, res) => {
     );
   }
 
-  // Await processing before returning 200 so Vercel serverless functions do not freeze mid-reply
+  // Optional event-driven handoff to Trigger.dev (only when explicitly enabled; falls back cleanly to direct execution)
+  if (config.triggerWorkflowsEnabled && isTriggerConfigured()) {
+    try {
+      const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex').slice(0, 32);
+      const dispatched = await triggerTask(
+        'meta-social-reply',
+        { payload, receivedAt: new Date().toISOString() },
+        {
+          idempotencyKey: `meta-webhook-${payloadHash}`,
+          tags: ['meta-webhook', objectType],
+        }
+      );
+      if (dispatched.triggered) {
+        console.log(`[Meta Webhook] Dispatched to Trigger.dev run=${dispatched.runId}`);
+        return res.status(200).type('text/plain').send('EVENT_RECEIVED');
+      }
+      console.warn(`[Meta Webhook] Trigger.dev dispatch fell back to direct execution: ${dispatched.error}`);
+    } catch (err) {
+      console.warn(`[Meta Webhook] Trigger.dev error, falling back to direct execution: ${err.message}`);
+    }
+  }
+
+  // Direct execution (existing working path): await before returning 200 so Vercel does not freeze mid-reply
   try {
     await processMetaWebhookPayload(payload);
   } catch (err) {

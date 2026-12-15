@@ -25,6 +25,7 @@ import whatsappRoutes from './routes/whatsapp.js';
 import followupsRoutes from './routes/followups.js';
 import sainikCallsRoutes from './routes/sainikCalls.js';
 import metaWebhookRoutes from './routes/metaWebhook.js';
+import campaignsRoutes from './routes/campaigns.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,7 +36,7 @@ const app = express();
 app.use(cors());
 app.use(
   express.json({
-    limit: '2mb',
+    limit: '10mb',
     verify: (req, _res, buf) => {
       req.rawBody = buf;
     },
@@ -54,6 +55,7 @@ app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/followups', followupsRoutes);
 app.use('/api/sainik-calls', sainikCallsRoutes);
 app.use('/api/webhooks/meta', metaWebhookRoutes);
+app.use('/api/campaigns', campaignsRoutes);
 
 // Public legal pages (no authentication required, works in both Vercel and standalone Node)
 const legalPages = {

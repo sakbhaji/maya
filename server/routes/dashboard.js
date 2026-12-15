@@ -7,6 +7,7 @@ import {
   syncCommandCentreToGoogleSheets,
   updateMetaCampaignStatus,
 } from '../services/commandCentre.js';
+import { isTriggerConfigured, triggerTask } from '../services/triggerClient.js';
 
 const router = express.Router();
 
@@ -18,6 +19,8 @@ router.get('/status', (req, res) => {
     supabaseConnected: isSupabaseConfigured,
     metaAiConnected: isMetaAIConfigured || isGeminiConfigured,
     geminiFallbackConnected: isGeminiConfigured,
+    triggerConfigured: isTriggerConfigured(),
+    triggerProjectRef: config.triggerProjectRef,
     model: isMetaAIConfigured
       ? `${config.metaAiModel}${isGeminiConfigured ? ` (+ ${config.geminiModel} fallback)` : ''}`
       : config.geminiModel,
@@ -55,6 +58,35 @@ router.post('/campaigns/:id/status', async (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });
+  }
+});
+
+// Trigger.dev Development Test Task (1-click verification from Dashboard)
+router.post('/trigger-test', async (req, res) => {
+  try {
+    if (!isTriggerConfigured()) {
+      return res.status(400).json({
+        triggered: false,
+        error: 'TRIGGER_SECRET_KEY is not configured on the server.',
+      });
+    }
+    const result = await triggerTask(
+      'dev-test-task',
+      {
+        source: 'jarvis-dashboard',
+        message: req.body?.message || 'Guruji Travel JARVIS Trigger.dev verification ping',
+        triggeredAt: new Date().toISOString(),
+      },
+      {
+        tags: ['dev-test', 'dashboard'],
+      }
+    );
+    if (!result.triggered) {
+      return res.status(502).json(result);
+    }
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({ triggered: false, error: err.message });
   }
 });
 

@@ -49,6 +49,9 @@ export const config = {
   agencyName: process.env.AGENCY_NAME || 'Guruji Travel',
   agencyCurrency: process.env.AGENCY_CURRENCY || 'CAD',
   agencyCountry: process.env.AGENCY_COUNTRY || 'Canada',
+  triggerSecretKey: (process.env.TRIGGER_SECRET_KEY || '').trim(),
+  triggerProjectRef: (process.env.TRIGGER_PROJECT_REF || 'proj_znaedkisasrilkjdoktw').trim(),
+  triggerWorkflowsEnabled: String(process.env.TRIGGER_WORKFLOWS_ENABLED || '').toLowerCase() === 'true',
 };
 
 export const isSupabaseConfigured = Boolean(
@@ -88,4 +91,8 @@ export const isWhatsAppConfigured = Boolean(
   config.whatsappToken &&
     config.whatsappPhoneNumberId &&
     !config.whatsappToken.includes('your-whatsapp')
+);
+
+export const isTriggerConfigured = Boolean(
+  config.triggerSecretKey && !config.triggerSecretKey.includes('your-trigger')
 );

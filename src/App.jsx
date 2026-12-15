@@ -10,6 +10,7 @@ import { FollowUpsView } from './components/FollowUpsView';
 import { AppsView } from './components/AppsView';
 import { HelpView } from './components/HelpView';
 import { SainikCallerView } from './components/SainikCallerView';
+import { CampaignStudioView } from './components/CampaignStudioView';
 
 export default function App() {
   if (typeof window !== 'undefined' && window.location.pathname.startsWith('/sainik-caller')) {
@@ -77,6 +78,7 @@ export default function App() {
                 onNavigate={setActiveTab}
               />
             )}
+            {activeTab === 'campaigns' && <CampaignStudioView onDataMutated={fetchAll} />}
             {activeTab === 'bookings' && (
               <BookingsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}

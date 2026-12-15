@@ -9,6 +9,7 @@ import {
   isWhatsAppConfigured,
 } from '../config.js';
 import { supabase } from '../supabaseClient.js';
+import { listTriggerRuns } from './triggerClient.js';
 
 const META_TIMEOUT_MS = 8000;
 
@@ -164,6 +165,7 @@ async function fetchMetaAdsData(dateRange) {
       campaigns: [],
       dailySpend: [],
       recommendations: [],
+      demographics: { regions: [], ageGender: [], platforms: [] },
     };
   }
 
@@ -184,11 +186,26 @@ async function fetchMetaAdsData(dateRange) {
     `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
     `?level=account&time_increment=1&time_range=${timeRangeParam}&fields=date_start,spend,impressions,clicks,reach,actions&limit=60`;
 
+  const regionInsightsUrl =
+    `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
+    `?level=account&breakdowns=region&time_range=${timeRangeParam}&fields=region,country,spend,impressions,clicks,reach,actions&limit=25`;
+
+  const ageGenderInsightsUrl =
+    `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
+    `?level=account&breakdowns=age,gender&time_range=${timeRangeParam}&fields=age,gender,spend,impressions,clicks,reach,actions&limit=30`;
+
+  const platformInsightsUrl =
+    `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/insights` +
+    `?level=account&breakdowns=publisher_platform&time_range=${timeRangeParam}&fields=publisher_platform,spend,impressions,clicks,reach,actions&limit=10`;
+
   try {
-    const [campRes, insRes, dailyRes] = await Promise.all([
+    const [campRes, insRes, dailyRes, regionRes, ageGenderRes, platformRes] = await Promise.all([
       fetchJsonWithTimeout(campaignsUrl, { headers }),
       fetchJsonWithTimeout(campaignInsightsUrl, { headers }),
       fetchJsonWithTimeout(dailyInsightsUrl, { headers }),
+      fetchJsonWithTimeout(regionInsightsUrl, { headers }),
+      fetchJsonWithTimeout(ageGenderInsightsUrl, { headers }),
+      fetchJsonWithTimeout(platformInsightsUrl, { headers }),
     ]);
 
     if (!campRes.ok) {
@@ -214,12 +231,16 @@ async function fetchMetaAdsData(dateRange) {
         campaigns: [],
         dailySpend: [],
         recommendations: [],
+        demographics: { regions: [], ageGender: [], platforms: [] },
       };
     }
 
     const rawCampaigns = Array.isArray(campRes.data?.data) ? campRes.data.data : [];
     const rawInsights = insRes.ok && Array.isArray(insRes.data?.data) ? insRes.data.data : [];
     const rawDaily = dailyRes.ok && Array.isArray(dailyRes.data?.data) ? dailyRes.data.data : [];
+    const rawRegions = regionRes.ok && Array.isArray(regionRes.data?.data) ? regionRes.data.data : [];
+    const rawAgeGender = ageGenderRes.ok && Array.isArray(ageGenderRes.data?.data) ? ageGenderRes.data.data : [];
+    const rawPlatforms = platformRes.ok && Array.isArray(platformRes.data?.data) ? platformRes.data.data : [];
 
     const insightByCampaign = new Map();
     for (const row of rawInsights) {
@@ -336,6 +357,51 @@ async function fetchMetaAdsData(dateRange) {
     const overallCtr = totalImpressions > 0 ? Number(((totalClicks / totalImpressions) * 100).toFixed(2)) : 0;
     const overallCpl = totalAdLeads > 0 ? Number((totalSpend / totalAdLeads).toFixed(2)) : null;
 
+    const formatDemoRow = (row, label) => {
+      const spend = Number(Number(row.spend || 0).toFixed(2));
+      const impressions = Number(row.impressions || 0);
+      const clicks = Number(row.clicks || 0);
+      const reach = Number(row.reach || 0);
+      const leads = extractLeadCountFromActions(row.actions);
+      return {
+        label,
+        spend,
+        impressions,
+        clicks,
+        reach,
+        leads,
+        ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0,
+        costPerLead: leads > 0 ? Number((spend / leads).toFixed(2)) : null,
+      };
+    };
+
+    const sortBest = (a, b) => b.leads - a.leads || b.clicks - a.clicks || b.impressions - a.impressions;
+
+    const regions = rawRegions
+      .map((r) => formatDemoRow(r, r.region ? (r.country ? `${r.region}, ${r.country}` : r.region) : 'Unknown'))
+      .sort(sortBest)
+      .slice(0, 10);
+
+    const ageGender = rawAgeGender
+      .map((r) => {
+        const g = r.gender ? r.gender.charAt(0).toUpperCase() + r.gender.slice(1) : 'All';
+        return {
+          ...formatDemoRow(r, `${r.age || 'Unknown'} (${g})`),
+          age: r.age || 'Unknown',
+          gender: g,
+        };
+      })
+      .sort(sortBest)
+      .slice(0, 12);
+
+    const platforms = rawPlatforms
+      .map((r) => {
+        const rawName = String(r.publisher_platform || 'unknown').replace(/_/g, ' ');
+        const label = rawName.charAt(0).toUpperCase() + rawName.slice(1);
+        return formatDemoRow(r, label);
+      })
+      .sort(sortBest);
+
     return {
       status: 'connected',
       reason: null,
@@ -361,6 +427,7 @@ async function fetchMetaAdsData(dateRange) {
       campaigns,
       dailySpend,
       recommendations,
+      demographics: { regions, ageGender, platforms },
     };
   } catch (err) {
     return {
@@ -384,6 +451,7 @@ async function fetchMetaAdsData(dateRange) {
       campaigns: [],
       dailySpend: [],
       recommendations: [],
+      demographics: { regions: [], ageGender: [], platforms: [] },
     };
   }
 }
@@ -611,6 +679,7 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     metaAds,
     metaSocial,
     composioRes,
+    triggerRes,
   ] = await Promise.all([
     safeSupabaseSelect('leads', (q) => q.order('created_at', { ascending: false })),
     safeSupabaseSelect('bookings', (q) => q.order('created_at', { ascending: false })),
@@ -625,6 +694,7 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     fetchMetaAdsData(dateRange),
     fetchMetaSocialCounts(dateRange),
     fetchComposioConnectedSlugs(),
+    listTriggerRuns(20),
   ]);
 
   const inRange = (iso) => {
@@ -867,10 +937,27 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     aiCalling: isPlivoConfigured || isElevenLabsConfigured ? 'connected' : 'disconnected',
     metaReplyLogsTable: metaLogsRes.available ? 'connected' : 'pending',
     aiAgentTasksTable: aiTasksRes.available ? 'connected' : 'pending',
+    triggerDev: triggerRes.status,
+  };
+
+  const triggerDev = {
+    projectRef: config.triggerProjectRef || 'proj_znaedkisasrilkjdoktw',
+    workflowsEnabled: config.triggerWorkflowsEnabled,
+    status: triggerRes.status,
+    reason: triggerRes.reason || null,
+    summary: {
+      running: triggerRes.counts?.running || 0,
+      completed: triggerRes.counts?.completed || 0,
+      scheduled: triggerRes.counts?.scheduled || 0,
+      failed: triggerRes.counts?.failed || 0,
+      awaitingApproval: pendingClientApprovals,
+    },
+    runs: triggerRes.runs || [],
   };
 
   return {
     generatedAt: new Date().toISOString(),
+    triggerDev,
     currency: config.agencyCurrency || 'CAD',
     dateRange,
     integrations,
