@@ -10,7 +10,7 @@ import {
 } from './services/googleWorkspace.js';
 import { generateCampaignDraft, publishApprovedCampaignDraft } from './services/campaignStudio.js';
 import { createInvoice, sendInvoice } from './services/invoiceService.js';
-import { buildCommandCentreData } from './services/commandCentre.js';
+import { getCommandCentreData } from './services/commandCentre.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -471,7 +471,7 @@ async function executeTool(name, args = {}, context = {}) {
       };
     }
     case 'get_meta_ads_performance': {
-      const cc = await buildCommandCentreData({ range: args.range || '30d' });
+      const cc = await getCommandCentreData({ range: args.range || '30d' });
       return {
         data: {
           dateRange: cc.dateRange?.label || args.range || '30d',
@@ -488,7 +488,7 @@ async function executeTool(name, args = {}, context = {}) {
     }
     case 'get_business_command_summary': {
       const [cc, gw] = await Promise.all([
-        buildCommandCentreData({ range: args.range || '7d' }).catch((e) => ({ error: e.message })),
+        getCommandCentreData({ range: args.range || '7d' }).catch((e) => ({ error: e.message })),
         getGoogleWorkspaceOverview().catch((e) => ({ connected: false, error: e.message })),
       ]);
       return {

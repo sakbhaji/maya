@@ -663,8 +663,49 @@ export async function fetchMetaSocialCounts(dateRange) {
   return { fbComments, fbDms, igComments, igDms };
 }
 
+async function loadCommandCentreCache(cacheKey) {
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase
+      .from('command_centre_cache')
+      .select('snapshot_json, synced_at')
+      .eq('cache_key', cacheKey)
+      .maybeSingle();
+    if (!error && data?.snapshot_json) return data;
+    if (cacheKey !== 'latest') {
+      const { data: latest, error: latestErr } = await supabase
+        .from('command_centre_cache')
+        .select('snapshot_json, synced_at')
+        .eq('cache_key', 'latest')
+        .maybeSingle();
+      if (!latestErr && latest?.snapshot_json) return latest;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveCommandCentreCache(cacheKey, snapshot, isDefaultRange = false) {
+  if (!supabase || !snapshot) return;
+  try {
+    const syncedAt = new Date().toISOString();
+    const rows = [{ cache_key: cacheKey, snapshot_json: snapshot, synced_at: syncedAt }];
+    if (isDefaultRange && cacheKey !== 'latest') {
+      rows.push({ cache_key: 'latest', snapshot_json: snapshot, synced_at: syncedAt });
+    }
+    await supabase.from('command_centre_cache').upsert(rows, { onConflict: 'cache_key' });
+  } catch {
+    // Table may not be created yet; never break live dashboard response
+  }
+}
+
 export async function getCommandCentreData({ range = '30d', from = '', to = '' } = {}) {
   const dateRange = resolveDateRange(range, from, to);
+  const cacheKey =
+    range === 'custom' && dateRange.sinceDate && dateRange.untilDate
+      ? `custom_${dateRange.sinceDate}_${dateRange.untilDate}`
+      : `range_${range}`;
 
   // Fetch all real sources in parallel — ZERO fake/demo fallback data
   const [
@@ -676,10 +717,11 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     metaLogsRes,
     aiTasksRes,
     chatMsgsRes,
-    metaAds,
-    metaSocial,
+    liveMetaAds,
+    liveMetaSocial,
     composioRes,
     triggerRes,
+    cachedRow,
   ] = await Promise.all([
     safeSupabaseSelect('leads', (q) => q.order('created_at', { ascending: false })),
     safeSupabaseSelect('bookings', (q) => q.order('created_at', { ascending: false })),
@@ -695,7 +737,46 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     fetchMetaSocialCounts(dateRange),
     fetchComposioConnectedSlugs(),
     listTriggerRuns(20),
+    loadCommandCentreCache(cacheKey),
   ]);
+
+  const cachedSnap = cachedRow?.snapshot_json || null;
+  let usedSupabaseCache = false;
+
+  const metaAds =
+    liveMetaAds.status === 'connected'
+      ? liveMetaAds
+      : cachedSnap?.ads?.status === 'connected'
+      ? ((usedSupabaseCache = true),
+        {
+          ...cachedSnap.ads,
+          cached: true,
+          lastSyncedAt: cachedRow.synced_at,
+          liveError: liveMetaAds.reason || null,
+        })
+      : liveMetaAds;
+
+  const fallbackSocialChannel = (ch) => {
+    const live = liveMetaSocial[ch];
+    if (live?.status === 'connected') return live;
+    const cachedCh = cachedSnap?.communication?.socialBreakdown?.[ch];
+    if (cachedCh?.status === 'connected') {
+      usedSupabaseCache = true;
+      return {
+        ...cachedCh,
+        cached: true,
+        lastSyncedAt: cachedRow.synced_at,
+      };
+    }
+    return live;
+  };
+
+  const metaSocial = {
+    fbComments: fallbackSocialChannel('fbComments'),
+    fbDms: fallbackSocialChannel('fbDms'),
+    igComments: fallbackSocialChannel('igComments'),
+    igDms: fallbackSocialChannel('igDms'),
+  };
 
   const inRange = (iso) => {
     if (!iso) return false;
@@ -955,8 +1036,12 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     runs: triggerRes.runs || [],
   };
 
-  return {
+  const payload = {
     generatedAt: new Date().toISOString(),
+    cacheMeta: {
+      fromSupabaseCache: usedSupabaseCache,
+      lastSyncedAt: usedSupabaseCache ? cachedRow?.synced_at || null : new Date().toISOString(),
+    },
     triggerDev,
     currency: config.agencyCurrency || 'CAD',
     dateRange,
@@ -1031,6 +1116,20 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
       recentTasks: aiTasksRes.rows.slice(0, 6),
     },
   };
+
+  // Persist real live snapshot to Supabase whenever Meta Ads or any Social channel succeeded
+  const hasFreshLiveData =
+    liveMetaAds.status === 'connected' ||
+    liveMetaSocial.fbComments?.status === 'connected' ||
+    liveMetaSocial.fbDms?.status === 'connected' ||
+    liveMetaSocial.igComments?.status === 'connected' ||
+    liveMetaSocial.igDms?.status === 'connected';
+
+  if (hasFreshLiveData) {
+    await saveCommandCentreCache(cacheKey, payload, range === '30d');
+  }
+
+  return payload;
 }
 
 function csvEscape(val) {

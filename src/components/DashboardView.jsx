@@ -184,6 +184,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
       if (range === 'custom' && (!customFrom || !customTo)) return;
       if (!silent) setRefreshing(true);
       setError('');
+      const storageKey = `jarvis_cc_cache_${range}_${customFrom}_${customTo}`;
       try {
         const params = { range };
         if (range === 'custom') {
@@ -192,8 +193,23 @@ export function DashboardView({ onAskAI, onNavigate }) {
         }
         const res = await api.getCommandCentre(params);
         setCc(res);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(res));
+        } catch {
+          // ignore storage quota errors
+        }
       } catch (err) {
-        setError(err.message || 'Failed to load real-time command centre');
+        try {
+          const cached = localStorage.getItem(storageKey);
+          if (cached) {
+            setCc(JSON.parse(cached));
+            setError(`Live refresh failed (${err.message}) — showing last saved data.`);
+          } else {
+            setError(err.message || 'Failed to load real-time command centre');
+          }
+        } catch {
+          setError(err.message || 'Failed to load real-time command centre');
+        }
       } finally {
         setLoading(false);
         setRefreshing(false);
