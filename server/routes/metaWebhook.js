@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import { config } from '../config.js';
+import { processMetaWebhookPayload } from '../services/metaAutoReply.js';
 
 const router = express.Router();
 
@@ -25,7 +26,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/webhooks/meta — Meta Webhook Event Handler with X-Hub-Signature-256 validation
-router.post('/', (req, res) => {
+router.post('/', async (req, res) => {
   const appSecret = config.metaAppSecret;
   if (!appSecret) {
     console.error('[Meta Webhook] META_APP_SECRET is not configured on the server.');
@@ -59,6 +60,13 @@ router.post('/', (req, res) => {
     console.log(
       `[Meta Webhook] Received object=${objectType} entry=${entryId} changes=${changes.length} messaging=${messaging.length}`
     );
+  }
+
+  // Await processing before returning 200 so Vercel serverless functions do not freeze mid-reply
+  try {
+    await processMetaWebhookPayload(payload);
+  } catch (err) {
+    console.error(`[Meta Webhook] Auto-reply processing error: ${err.message}`);
   }
 
   return res.status(200).type('text/plain').send('EVENT_RECEIVED');
