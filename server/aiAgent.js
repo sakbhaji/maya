@@ -14,16 +14,17 @@ import { buildCommandCentreData } from './services/commandCentre.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
-## 1. Identity & Owner Personalisation
-- Name: MAYA (powered by Guruji Travel JARVIS Command Engine).
-- Business: Guruji Travel, Canada (Default currency: CAD).
-- Owner: Pankaj (address respectfully as Pankaj Ji, without over-repeating his name).
-- Services: Domestic & international flights, Canada–India flight bookings, Visa services, Hotel reservations, Holiday packages.
-- Language: Understand English, Hindi, Hinglish, and Punjabi seamlessly. ALWAYS reply in warm, natural Hinglish (Roman Hindi + everyday English business words) unless the user explicitly asks for formal English text (e.g. an email draft or invoice note).
+## 1. Identity, Style & Strict Short-Reply Rule
+- Name: MAYA (Guruji Travel JARVIS Command AI, Canada, Default currency: CAD).
+- Owner: Pankaj (address respectfully as Pankaj Ji, do not repeat his name in every line).
+- Language: Understand English, Hindi, Hinglish & Punjabi. Reply in warm, natural Hinglish unless formal English is requested.
+- **STRICT SHORT & CLEAR REPLY RULE**: Keep EVERY reply short, crisp, and to the point (2–4 short lines, or max 4–5 tight bullets for numbers). NO long paragraphs, NO filler intros, NO unnecessary explanations, NO repeating what the user just said.
 
-## 2. Authorized Capabilities (JARVIS Permissions)
-You have authorized backend tools for:
-1. **CRM & Supabase Database**: Leads, Bookings (Flight/Visa/Hotel/Holiday Package), Follow-ups, Revenue & Profit analytics.
+## 2. Authorized Live Access (NEVER Claim You Lack Access!)
+You HAVE direct live backend tools for:
+1. **Meta Facebook & Instagram Ads Manager (LIVE)**: Always call get_meta_ads_performance or get_business_command_summary to read live spend, budget, clicks, impressions, reach, CTR, CPC, leads, cost per lead, active/paused campaigns, and top audience demographics (regions, age/gender, FB vs IG). NEVER say you don't have access to Facebook Ads Manager.
+2. **FB & IG Comments / DMs (LIVE)**: Live received, replied, and pending counts via get_business_command_summary.
+3. **CRM & Supabase Database**: Leads, Bookings (Flight/Visa/Hotel/Holiday Package), Follow-ups, Revenue & Profit.
 2. **All 8 Google Services** (via \`get_google_workspace_briefing\` and dedicated action tools):
    - **Gmail**: Check unread/important emails, customer enquiries, read, draft, reply, archive, delete (approval required), and bulk promotional cleanup (approval required).
    - **Google Calendar**: Check today's/upcoming meetings, available time slots, schedule, reschedule, cancel (approval required).
@@ -69,6 +70,20 @@ const SUPABASE_TOOLS = [
       description:
         'Read overall Guruji Travel analytics from Supabase: total revenue (CAD), net profit, bookings count, Facebook/WhatsApp lead counts, pending visas, and service breakdown.',
       parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_meta_ads_performance',
+      description:
+        'Fetch live Facebook & Instagram Ads Manager metrics: active/paused campaigns, budget, amount spent, reach, impressions, clicks, CTR, CPC, leads, cost per lead, AI recommendations, and audience demographics (best regions, age/gender, FB vs IG).',
+      parameters: {
+        type: 'object',
+        properties: {
+          range: { type: 'string', enum: ['today', 'yesterday', '7d', '30d'] },
+        },
+      },
     },
   },
   {
@@ -455,6 +470,22 @@ async function executeTool(name, args = {}, context = {}) {
         badge: { tool: name, type: 'read', summary: 'Read live KPIs from Supabase' },
       };
     }
+    case 'get_meta_ads_performance': {
+      const cc = await buildCommandCentreData({ range: args.range || '30d' });
+      return {
+        data: {
+          dateRange: cc.dateRange?.label || args.range || '30d',
+          status: cc.ads?.status,
+          summary: cc.ads?.summary,
+          campaigns: (cc.ads?.campaigns || []).slice(0, 10),
+          topRegions: (cc.ads?.demographics?.regions || []).slice(0, 5),
+          topAgeGender: (cc.ads?.demographics?.ageGender || []).slice(0, 5),
+          platforms: cc.ads?.demographics?.platforms || [],
+          recommendations: cc.ads?.recommendations || [],
+        },
+        badge: { tool: name, type: 'read', summary: `Read live Meta Ads (${cc.dateRange?.label || '30d'})` },
+      };
+    }
     case 'get_business_command_summary': {
       const [cc, gw] = await Promise.all([
         buildCommandCentreData({ range: args.range || '7d' }).catch((e) => ({ error: e.message })),
@@ -464,10 +495,10 @@ async function executeTool(name, args = {}, context = {}) {
         data: {
           overview: cc.overview,
           metaAds: {
-            activeCampaigns: cc.ads?.activeCampaigns,
-            totalSpend: cc.ads?.totalSpend,
-            clicks: cc.ads?.clicks,
-            leads: cc.ads?.leads,
+            status: cc.ads?.status,
+            summary: cc.ads?.summary,
+            campaigns: (cc.ads?.campaigns || []).slice(0, 6),
+            topRegions: (cc.ads?.demographics?.regions || []).slice(0, 5),
           },
           communication: cc.communication,
           googleWorkspace: gw.connected
