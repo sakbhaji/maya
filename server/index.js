@@ -24,14 +24,23 @@ import callsRoutes from './routes/calls.js';
 import whatsappRoutes from './routes/whatsapp.js';
 import followupsRoutes from './routes/followups.js';
 import sainikCallsRoutes from './routes/sainikCalls.js';
+import metaWebhookRoutes from './routes/metaWebhook.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const distPath = path.resolve(__dirname, '../dist');
+const publicPath = path.resolve(__dirname, '../public');
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '2mb' }));
+app.use(
+  express.json({
+    limit: '2mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 
 // API Routes
 app.use('/api/dashboard', dashboardRoutes);
@@ -44,6 +53,25 @@ app.use('/api/calls', callsRoutes);
 app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/followups', followupsRoutes);
 app.use('/api/sainik-calls', sainikCallsRoutes);
+app.use('/api/webhooks/meta', metaWebhookRoutes);
+
+// Public legal pages (no authentication required, works in both Vercel and standalone Node)
+const legalPages = {
+  '/privacy-policy': 'privacy-policy.html',
+  '/terms': 'terms.html',
+  '/data-deletion': 'data-deletion.html',
+};
+for (const [routePath, fileName] of Object.entries(legalPages)) {
+  app.get([routePath, `${routePath}/`], (_req, res) => {
+    const distFile = path.join(distPath, fileName);
+    const pubFile = path.join(publicPath, fileName);
+    const target = fs.existsSync(distFile) ? distFile : pubFile;
+    if (fs.existsSync(target)) {
+      return res.status(200).sendFile(target);
+    }
+    return res.status(404).send('Page not found');
+  });
+}
 
 // Serve built React frontend in production (Hostinger Cloud Startup single-app mode)
 if (fs.existsSync(distPath)) {

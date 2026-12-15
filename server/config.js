@@ -30,6 +30,8 @@ export const config = {
   whatsappToken: (process.env.WHATSAPP_TOKEN || '').trim(),
   whatsappPhoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim(),
   whatsappVerifyToken: (process.env.WHATSAPP_VERIFY_TOKEN || 'maya_guruji_verify_2026').trim(),
+  metaVerifyToken: (process.env.META_VERIFY_TOKEN || 'GurujiTravel_AvadhBajaj_7296').trim(),
+  metaAppSecret: (process.env.META_APP_SECRET || '').trim(),
   agencyName: process.env.AGENCY_NAME || 'Guruji Travel',
   agencyCurrency: process.env.AGENCY_CURRENCY || 'CAD',
   agencyCountry: process.env.AGENCY_COUNTRY || 'Canada',

@@ -8,6 +8,30 @@
       "destination": "/api/index.js"
     },
     {
+      "source": "/privacy-policy",
+      "destination": "/privacy-policy.html"
+    },
+    {
+      "source": "/privacy-policy/",
+      "destination": "/privacy-policy.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/terms.html"
+    },
+    {
+      "source": "/terms/",
+      "destination": "/terms.html"
+    },
+    {
+      "source": "/data-deletion",
+      "destination": "/data-deletion.html"
+    },
+    {
+      "source": "/data-deletion/",
+      "destination": "/data-deletion.html"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
