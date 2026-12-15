@@ -13,6 +13,24 @@ async function request(url, options = {}) {
 export const api = {
   getStatus: () => request('/api/dashboard/status'),
   getDashboard: () => request('/api/dashboard'),
+  getCommandCentre: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/dashboard/command-centre${qs ? `?${qs}` : ''}`);
+  },
+  updateCampaignStatus: (id, status) =>
+    request(`/api/dashboard/campaigns/${encodeURIComponent(id)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    }),
+  syncCommandCentreSheets: (body = {}) =>
+    request('/api/dashboard/sync-sheets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getCommandCentreExportUrl: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return `/api/dashboard/export${qs ? `?${qs}` : ''}`;
+  },
 
   getBookings: (params = {}) => {
     const qs = new URLSearchParams(params).toString();

@@ -1,6 +1,12 @@
 import express from 'express';
 import { db } from '../supabaseClient.js';
 import { config, isGeminiConfigured, isMetaAIConfigured, isSupabaseConfigured } from '../config.js';
+import {
+  buildCommandCentreCsv,
+  getCommandCentreData,
+  syncCommandCentreToGoogleSheets,
+  updateMetaCampaignStatus,
+} from '../services/commandCentre.js';
 
 const router = express.Router();
 
@@ -22,6 +28,70 @@ router.get('/', async (req, res) => {
   try {
     const summary = await db.getDashboardSummary();
     res.json(summary);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Real-time Business Command Centre (strictly real API + Supabase data only)
+router.get('/command-centre', async (req, res) => {
+  try {
+    const { range = '30d', from = '', to = '' } = req.query;
+    const data = await getCommandCentreData({
+      range: String(range),
+      from: String(from),
+      to: String(to),
+    });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Meta Ads campaign management (Pause / Activate via Graph API v27.0)
+router.post('/campaigns/:id/status', async (req, res) => {
+  try {
+    const result = await updateMetaCampaignStatus(req.params.id, req.body?.status);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Excel / CSV Export
+router.get('/export', async (req, res) => {
+  try {
+    const { range = '30d', from = '', to = '', format = 'csv' } = req.query;
+    const data = await getCommandCentreData({
+      range: String(range),
+      from: String(from),
+      to: String(to),
+    });
+    const csv = buildCommandCentreCsv(data);
+    const safeRange = String(range).replace(/[^a-z0-9_-]/gi, '');
+    const ext = format === 'excel' || format === 'xls' ? 'csv' : 'csv';
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="guruji-travel-command-centre-${safeRange}.${ext}"`
+    );
+    res.send(csv);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Google Sheets live synchronization (via connected Composio Google Sheets account)
+router.post('/sync-sheets', async (req, res) => {
+  try {
+    const { range = '30d', from = '', to = '', spreadsheetId = '' } = req.body || {};
+    const data = await getCommandCentreData({
+      range: String(range),
+      from: String(from),
+      to: String(to),
+    });
+    const result = await syncCommandCentreToGoogleSheets(data, String(spreadsheetId || ''));
+    res.status(result.synced ? 200 : 200).json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
