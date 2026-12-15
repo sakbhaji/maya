@@ -413,6 +413,188 @@ export async function updateMetaCampaignStatus(campaignId, nextStatus) {
   return { id: campaignId, status: normalized, success: true };
 }
 
+// Fetch live Facebook & Instagram Comment and DM counts directly from Meta Graph API v27.0
+export async function fetchMetaSocialCounts(dateRange) {
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const pageId = config.metaFacebookPageId;
+  const igAccountId = config.metaInstagramAccountId;
+  const igUsername = (config.metaInstagramUsername || '').toLowerCase();
+  const pageToken = config.metaPageAccessToken;
+  const igToken = config.instagramAccessToken || config.metaPageAccessToken;
+
+  const startMs = new Date(dateRange.startIso).getTime();
+  const endMs = new Date(dateRange.endIso).getTime();
+  const inWindow = (iso) => {
+    if (!iso) return false;
+    const t = new Date(iso).getTime();
+    return !Number.isNaN(t) && t >= startMs && t <= endMs;
+  };
+
+  const emptyChannel = (reason) => ({
+    status: 'disconnected',
+    reason,
+    received: 0,
+    replied: 0,
+    pending: 0,
+    conversations: 0,
+  });
+
+  const fetchFbComments = async () => {
+    if (!pageToken || !pageId) return emptyChannel('META_PAGE_ACCESS_TOKEN not configured');
+    try {
+      const url =
+        `https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/posts` +
+        `?fields=id,created_time,comments.limit(50){id,from,created_time,comments.limit(10){id,from,created_time}}&limit=25`;
+      const { ok, status, data } = await fetchJsonWithTimeout(url, {
+        headers: { Authorization: `Bearer ${pageToken}` },
+      });
+      if (!ok) return emptyChannel(data?.error?.message || `FB Comments API HTTP ${status}`);
+
+      let received = 0;
+      let replied = 0;
+      let pending = 0;
+      for (const post of Array.isArray(data?.data) ? data.data : []) {
+        for (const c of Array.isArray(post?.comments?.data) ? post.comments.data : []) {
+          if (String(c?.from?.id || '') === pageId) continue;
+          if (!inWindow(c.created_time)) continue;
+          received++;
+          const replies = Array.isArray(c?.comments?.data) ? c.comments.data : [];
+          if (replies.some((r) => String(r?.from?.id || '') === pageId)) replied++;
+          else pending++;
+        }
+      }
+      return { status: 'connected', reason: null, received, replied, pending, conversations: 0 };
+    } catch (err) {
+      return emptyChannel(err.message);
+    }
+  };
+
+  const fetchFbDms = async () => {
+    if (!pageToken || !pageId) return emptyChannel('META_PAGE_ACCESS_TOKEN not configured');
+    try {
+      const url =
+        `https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/conversations` +
+        `?platform=messenger&fields=id,updated_time,unread_count,messages.limit(20){id,from,created_time}&limit=25`;
+      const { ok, status, data } = await fetchJsonWithTimeout(url, {
+        headers: { Authorization: `Bearer ${pageToken}` },
+      });
+      if (!ok) return emptyChannel(data?.error?.message || `FB DMs API HTTP ${status}`);
+
+      let received = 0;
+      let replied = 0;
+      let pending = 0;
+      let conversations = 0;
+      for (const t of Array.isArray(data?.data) ? data.data : []) {
+        const msgs = Array.isArray(t?.messages?.data) ? t.messages.data : [];
+        const inRangeMsgs = msgs.filter((m) => inWindow(m.created_time));
+        if (inRangeMsgs.length === 0 && !inWindow(t.updated_time)) continue;
+        conversations++;
+        for (const m of inRangeMsgs) {
+          if (String(m?.from?.id || '') === pageId) replied++;
+          else received++;
+        }
+        const latest = msgs[0];
+        if (latest && String(latest?.from?.id || '') !== pageId && inWindow(latest.created_time)) {
+          pending++;
+        }
+      }
+      return { status: 'connected', reason: null, received, replied, pending, conversations };
+    } catch (err) {
+      return emptyChannel(err.message);
+    }
+  };
+
+  const fetchIgComments = async () => {
+    if (!igToken || !igAccountId) return emptyChannel('INSTAGRAM_ACCESS_TOKEN not configured');
+    try {
+      const url =
+        `https://graph.facebook.com/${version}/${encodeURIComponent(igAccountId)}/media` +
+        `?fields=id,timestamp,comments_count,comments.limit(50){id,username,timestamp,replies.limit(10){id,username,timestamp}}&limit=25`;
+      const { ok, status, data } = await fetchJsonWithTimeout(url, {
+        headers: { Authorization: `Bearer ${igToken}` },
+      });
+      if (!ok) return emptyChannel(data?.error?.message || `IG Comments API HTTP ${status}`);
+
+      let received = 0;
+      let replied = 0;
+      let pending = 0;
+      for (const media of Array.isArray(data?.data) ? data.data : []) {
+        for (const c of Array.isArray(media?.comments?.data) ? media.comments.data : []) {
+          if (igUsername && String(c?.username || '').toLowerCase() === igUsername) continue;
+          if (!inWindow(c.timestamp)) continue;
+          received++;
+          const replies = Array.isArray(c?.replies?.data) ? c.replies.data : [];
+          if (replies.some((r) => igUsername && String(r?.username || '').toLowerCase() === igUsername)) replied++;
+          else pending++;
+        }
+      }
+      return { status: 'connected', reason: null, received, replied, pending, conversations: 0 };
+    } catch (err) {
+      return emptyChannel(err.message);
+    }
+  };
+
+  const fetchIgDms = async () => {
+    if (!igToken || (!pageId && !igAccountId)) return emptyChannel('INSTAGRAM_ACCESS_TOKEN not configured');
+    const targets = [
+      { id: pageId, token: pageToken || igToken },
+      { id: igAccountId, token: igToken },
+    ].filter((x) => x.id && x.token);
+
+    let lastReason = 'Unable to read Instagram DMs';
+    for (const target of targets) {
+      try {
+        const url =
+          `https://graph.facebook.com/${version}/${encodeURIComponent(target.id)}/conversations` +
+          `?platform=instagram&fields=id,updated_time,messages.limit(20){id,from,created_time}&limit=25`;
+        const { ok, status, data } = await fetchJsonWithTimeout(url, {
+          headers: { Authorization: `Bearer ${target.token}` },
+        });
+        if (!ok) {
+          lastReason = data?.error?.message || `IG DMs API HTTP ${status}`;
+          continue;
+        }
+
+        let received = 0;
+        let replied = 0;
+        let pending = 0;
+        let conversations = 0;
+        const isSelf = (fromObj) => {
+          const fid = String(fromObj?.id || '');
+          const funame = String(fromObj?.username || '').toLowerCase();
+          return fid === pageId || fid === igAccountId || (igUsername && funame === igUsername);
+        };
+        for (const t of Array.isArray(data?.data) ? data.data : []) {
+          const msgs = Array.isArray(t?.messages?.data) ? t.messages.data : [];
+          const inRangeMsgs = msgs.filter((m) => inWindow(m.created_time));
+          if (inRangeMsgs.length === 0 && !inWindow(t.updated_time)) continue;
+          conversations++;
+          for (const m of inRangeMsgs) {
+            if (isSelf(m.from)) replied++;
+            else received++;
+          }
+          const latest = msgs[0];
+          if (latest && !isSelf(latest.from) && inWindow(latest.created_time)) {
+            pending++;
+          }
+        }
+        return { status: 'connected', reason: null, received, replied, pending, conversations };
+      } catch (err) {
+        lastReason = err.message;
+      }
+    }
+    return emptyChannel(lastReason);
+  };
+
+  const [fbComments, fbDms, igComments, igDms] = await Promise.all([
+    fetchFbComments(),
+    fetchFbDms(),
+    fetchIgComments(),
+    fetchIgDms(),
+  ]);
+  return { fbComments, fbDms, igComments, igDms };
+}
+
 export async function getCommandCentreData({ range = '30d', from = '', to = '' } = {}) {
   const dateRange = resolveDateRange(range, from, to);
 
@@ -427,6 +609,7 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     aiTasksRes,
     chatMsgsRes,
     metaAds,
+    metaSocial,
     composioRes,
   ] = await Promise.all([
     safeSupabaseSelect('leads', (q) => q.order('created_at', { ascending: false })),
@@ -440,6 +623,7 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
       q.eq('role', 'assistant').gte('created_at', dateRange.startIso).lte('created_at', dateRange.endIso)
     ),
     fetchMetaAdsData(dateRange),
+    fetchMetaSocialCounts(dateRange),
     fetchComposioConnectedSlugs(),
   ]);
 
@@ -494,34 +678,70 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
     metaLogsToday.filter((m) => m.status === 'failed').length +
     callLogsRes.rows.filter((c) => isToday(c.created_at) && ['Missed', 'Failed'].includes(c.status)).length;
 
-  // 3. Communication Analytics
+  // 3. Communication Analytics (merged from live Meta Graph API v27.0 + Supabase logs)
+  const fbCmtLogs = metaLogsInRange.filter((m) => ['fb_comment', 'fb_ad_comment'].includes(m.channel));
+  const igCmtLogs = metaLogsInRange.filter((m) => ['ig_comment', 'ig_ad_comment'].includes(m.channel));
+  const fbDmLogs = metaLogsInRange.filter((m) => m.channel === 'fb_dm');
+  const igDmLogs = metaLogsInRange.filter((m) => m.channel === 'ig_dm');
+
+  const mergeChannel = (graphObj, logs) => {
+    const logRec = logs.filter((m) => m.status !== 'skipped').length;
+    const logRep = logs.filter((m) => m.status === 'sent').length;
+    const logPen = logs.filter((m) => m.status === 'pending' || m.status === 'failed').length;
+    if (graphObj.status === 'connected') {
+      const received = Math.max(graphObj.received, logRec);
+      const replied = Math.max(graphObj.replied, logRep);
+      const pending = graphObj.pending;
+      return { ...graphObj, received, replied, pending };
+    }
+    return {
+      ...graphObj,
+      received: logRec,
+      replied: logRep,
+      pending: logPen,
+    };
+  };
+
+  const socialBreakdown = {
+    fbComments: mergeChannel(metaSocial.fbComments, fbCmtLogs),
+    fbDms: mergeChannel(metaSocial.fbDms, fbDmLogs),
+    igComments: mergeChannel(metaSocial.igComments, igCmtLogs),
+    igDms: mergeChannel(metaSocial.igDms, igDmLogs),
+  };
+
   const fbEnquiries =
     leads.filter((l) => l.source === 'Facebook').length +
-    metaLogsInRange.filter((m) => m.platform === 'facebook' && m.status !== 'skipped').length;
+    socialBreakdown.fbComments.received +
+    socialBreakdown.fbDms.received;
   const igEnquiries =
     leads.filter((l) => l.source === 'Instagram').length +
-    metaLogsInRange.filter((m) => m.platform === 'instagram' && m.status !== 'skipped').length;
+    socialBreakdown.igComments.received +
+    socialBreakdown.igDms.received;
   const waEnquiries =
     leads.filter((l) => l.source === 'WhatsApp').length +
     waInRange.filter((w) => w.direction === 'Inbound').length;
   const emailEnquiries = leads.filter((l) => (l.source || '').toLowerCase() === 'email').length;
 
-  const commentLogs = metaLogsInRange.filter((m) =>
-    ['fb_comment', 'fb_ad_comment', 'ig_comment', 'ig_ad_comment'].includes(m.channel)
-  );
-  const dmLogs = metaLogsInRange.filter((m) => ['fb_dm', 'ig_dm'].includes(m.channel));
-
-  const commentsReceived = commentLogs.filter((m) => m.status !== 'skipped').length;
-  const commentsReplied = commentLogs.filter((m) => m.status === 'sent').length;
-  const commentsPending = commentLogs.filter((m) => m.status === 'pending' || m.status === 'failed').length;
+  const commentsReceived = socialBreakdown.fbComments.received + socialBreakdown.igComments.received;
+  const commentsReplied = socialBreakdown.fbComments.replied + socialBreakdown.igComments.replied;
+  const commentsPending = socialBreakdown.fbComments.pending + socialBreakdown.igComments.pending;
 
   const dmsReceived =
-    dmLogs.filter((m) => m.status !== 'skipped').length +
+    socialBreakdown.fbDms.received +
+    socialBreakdown.igDms.received +
     waInRange.filter((w) => w.direction === 'Inbound').length;
   const dmsReplied =
-    dmLogs.filter((m) => m.status === 'sent').length +
+    socialBreakdown.fbDms.replied +
+    socialBreakdown.igDms.replied +
     waInRange.filter((w) => w.direction === 'Outbound' && w.replied_by_maya).length;
-  const dmsPending = Math.max(0, dmsReceived - dmsReplied);
+  const dmsPending =
+    socialBreakdown.fbDms.pending +
+    socialBreakdown.igDms.pending +
+    Math.max(
+      0,
+      waInRange.filter((w) => w.direction === 'Inbound').length -
+        waInRange.filter((w) => w.direction === 'Outbound' && w.replied_by_maya).length
+    );
 
   const totalHandled = commentsReceived + dmsReceived;
   const totalReplied = commentsReplied + dmsReplied;
@@ -689,6 +909,7 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '' }
         replied: dmsReplied,
         pending: dmsPending,
       },
+      socialBreakdown,
       aiResponseRate,
       avgResponseTimeMs,
       channelDistribution,

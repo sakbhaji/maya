@@ -803,10 +803,79 @@ export function DashboardView({ onAskAI, onNavigate }) {
             ))}
           </div>
 
-          {/* Comments vs DMs + AI Response Metrics */}
+          {/* Per-Platform Live Numbers: FB Comments, FB DMs, IG Comments, IG DMs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            {[
+              {
+                title: 'Facebook Comments',
+                accent: 'border-blue-500/25',
+                data: comm.socialBreakdown?.fbComments || {},
+                showThreads: false,
+              },
+              {
+                title: 'Facebook DMs',
+                accent: 'border-blue-500/25',
+                data: comm.socialBreakdown?.fbDms || {},
+                showThreads: true,
+              },
+              {
+                title: 'Instagram Comments',
+                accent: 'border-purple-500/25',
+                data: comm.socialBreakdown?.igComments || {},
+                showThreads: false,
+              },
+              {
+                title: 'Instagram DMs',
+                accent: 'border-purple-500/25',
+                data: comm.socialBreakdown?.igDms || {},
+                showThreads: true,
+              },
+            ].map((box) => (
+              <div key={box.title} className={`rounded-xl bg-white/[0.025] border ${box.accent} p-3.5`}>
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="text-xs font-semibold text-white">{box.title}</span>
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      box.data.status === 'connected' ? 'bg-emerald-400' : 'bg-orange-400'
+                    }`}
+                    title={box.data.status === 'connected' ? 'Live Meta Graph API' : box.data.reason || 'Webhook logs only'}
+                  />
+                </div>
+                <div className="space-y-1 text-xs">
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">Received</span>
+                    <span className="font-bold text-white tabular-nums">{box.data.received ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">Replied</span>
+                    <span className="font-semibold text-emerald-400 tabular-nums">{box.data.replied ?? 0}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-zinc-400">Pending</span>
+                    <span className="font-semibold text-orange-400 tabular-nums">{box.data.pending ?? 0}</span>
+                  </div>
+                  {box.showThreads && (
+                    <div className="flex justify-between pt-1 border-t border-white/[0.05]">
+                      <span className="text-zinc-500 text-[11px]">Active Threads</span>
+                      <span className="text-blue-300 font-medium tabular-nums text-[11px]">
+                        {box.data.conversations ?? 0}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {box.data.status !== 'connected' && box.data.reason && (
+                  <div className="text-[10px] text-orange-300/80 mt-2 truncate" title={box.data.reason}>
+                    API: {box.data.reason}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Totals: Comments vs DMs + AI Performance */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-xl bg-white/[0.02] border border-white/[0.06] p-4">
-              <div className="text-xs font-semibold text-zinc-300 mb-2.5">Comments (FB & IG)</div>
+              <div className="text-xs font-semibold text-zinc-300 mb-2.5">Total Comments (FB + IG)</div>
               <div className="space-y-1.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-zinc-400">Received</span>
@@ -824,7 +893,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
             </div>
 
             <div className="rounded-xl bg-white/[0.02] border border-white/[0.06] p-4">
-              <div className="text-xs font-semibold text-zinc-300 mb-2.5">Direct Messages</div>
+              <div className="text-xs font-semibold text-zinc-300 mb-2.5">Total Direct Messages</div>
               <div className="space-y-1.5 text-xs">
                 <div className="flex justify-between">
                   <span className="text-zinc-400">Received</span>
