@@ -17,13 +17,18 @@ export const metaSocialReplyTask = task({
     maxTimeoutInMs: 15000,
     factor: 2,
   },
-  run: async (payload: { webhookPayload: Record<string, unknown>; receivedAt?: string }) => {
+  run: async (payload: {
+    webhookPayload?: Record<string, unknown>;
+    payload?: Record<string, unknown>;
+    receivedAt?: string;
+  }) => {
+    const incoming = (payload?.webhookPayload || payload?.payload || {}) as Record<string, unknown>;
     logger.info('Processing Meta social webhook payload in background', {
-      object: payload?.webhookPayload?.object,
+      object: incoming?.object,
       receivedAt: payload?.receivedAt,
     });
 
-    const summary = await processMetaWebhookPayload(payload.webhookPayload);
+    const summary = await processMetaWebhookPayload(incoming);
     logger.info('Meta social auto-reply completed', summary);
     return summary;
   },

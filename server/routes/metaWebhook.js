@@ -69,7 +69,7 @@ router.post('/', async (req, res) => {
       const payloadHash = crypto.createHash('sha256').update(rawBody).digest('hex').slice(0, 32);
       const dispatched = await triggerTask(
         'meta-social-reply',
-        { payload, receivedAt: new Date().toISOString() },
+        { webhookPayload: payload, receivedAt: new Date().toISOString() },
         {
           idempotencyKey: `meta-webhook-${payloadHash}`,
           tags: ['meta-webhook', objectType],

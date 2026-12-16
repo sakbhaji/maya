@@ -254,19 +254,21 @@ export async function buildDynamicSkillPrompt(userMessage, eventType = '') {
  */
 export function tryZeroTokenFastPath(message = '') {
   const text = String(message || '').trim();
-  if (!text || text.length > 180) return null;
+  if (!text || text.length > 220) return null;
 
   const hasGurmukhi = /[\u0A00-\u0A7F]/.test(text);
   const hasDevanagari = /[\u0900-\u097F]/.test(text);
   const lower = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 
-  const isPunjabiRoman = /\b(sat\s*sri\s*akal|ssa|paaji|veer|dasso|daso|kinne|kine|chaida|tusi)\b/i.test(lower);
-  const isHindiRoman = /\b(namaste|namaskar|bhaiya|kitna|kitne|chahiye|batao|bataiye|kya\s+rate|kya\s+price)\b/i.test(lower);
+  const isPunjabiRoman = /\b(sat\s*sh?ri\s*aka+l?|ssa|paaji|veer|veere|dasso|daso|kinne|kine|chaida|tusi|tuhada)\b/i.test(lower);
+  const isHindiRoman = /\b(namastey?|namaskar|bhaiya|kitna|kitne|chahiye|batao|bataiye|kya\s+rate|kya\s+price|kharcha|daam|kimat|keemat|ram\s*ram)\b/i.test(lower);
 
   const isGreeting =
-    /^((hi+|hey+|hello+|hlo|helloo+|good\s*(morning|afternoon|evening)|namaste|namaskar|sat\s*sri\s*akal|ssa|hanji)(\s+(ji|bhaiya|paaji|veer|team|guruji(\s+travel)?))?)$/i.test(
+    /^((hi+|hy|hey+|helo+|hello+|hlo|helloo+|good\s*(morning|afternoon|evening)|namastey?|namaskar|sat\s*sh?ri\s*aka+l?|ssa|hanji|ram\s*ram|radhe\s*radhe|salam|assalam(\s*alaikum)?)(\s+(ji|sir|mam|maam|bro|dear|friend|there|bhaiya|paaji|veer|veere|team|guruji(\s+travel)?))?)$/i.test(
       lower
-    ) || /^(नमस्ते|नमस्कार|हेलो|हाय)(\s*जी)?$/u.test(text) || /^(ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ|ਹੈਲੋ)(\s*ਜੀ)?$/u.test(text);
+    ) ||
+    /^(नमस्ते|नमस्कार|हैलो|हेलो|हाय|राम राम)(\s*जी)?$/u.test(text) ||
+    /^(ਸਤਿ\s*ਸ੍ਰੀ\s*ਅਕਾਲ|ਸਤ\s*ਸ੍ਰੀ\s*ਅਕਾਲ|ਹੈਲੋ|ਹਾਂਜੀ)(\s*ਜੀ)?$/u.test(text);
 
   if (isGreeting) {
     let reply = `Hello! 😊 Need assistance with flight tickets, visas or tour packages? Connect with us on WhatsApp at ${WHATSAPP_DISPLAY}.`;
@@ -288,9 +290,9 @@ export function tryZeroTokenFastPath(message = '') {
   }
 
   const isPriceEnquiry =
-    /\b(price|prices|pricing|cost|rate|rates|fare|fares|how\s+much|quote|quotation|ticket\s+price|kitna|kitne|kinne|kine|ticket\s+rate|visa\s+fee|charges)\b/i.test(
+    /\b(pp|price|prices|pricing|cost|costs|costing|rate|rates|fare|fares|how\s+much|quote|quotation|ticket\s+price|package\s+price|flight\s+price|kitna|kitne|kinne|kine|ticket\s+rate|visa\s+fee|fee|fees|charges|kharcha|daam|kimat|keemat|cheapest|lowest\s+fare|budget|amount)\b/i.test(
       lower
-    ) && text.split(/\s+/).length <= 18;
+    ) && text.split(/\s+/).length <= 24;
 
   if (isPriceEnquiry) {
     let reply = `Please share your travel requirements on WhatsApp at ${WHATSAPP_DISPLAY} so our team can offer you the best price.`;
