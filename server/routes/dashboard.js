@@ -7,6 +7,7 @@ import {
   syncCommandCentreToGoogleSheets,
   updateMetaCampaignStatus,
 } from '../services/commandCentre.js';
+import { replyToAllPendingMetaMessages } from '../services/metaAutoReply.js';
 import { isTriggerConfigured, triggerTask } from '../services/triggerClient.js';
 
 const router = express.Router();
@@ -127,6 +128,27 @@ router.post('/sync-sheets', async (req, res) => {
     res.status(result.synced ? 200 : 200).json(result);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Trigger replies to all pending Facebook & Instagram comments and DMs
+router.post('/reply-pending-social', async (req, res) => {
+  try {
+    const { channels, maxReplies = 20, dryRun = false, background = false } = req.body || {};
+    if (background && isTriggerConfigured()) {
+      const dispatched = await triggerTask(
+        'reply-all-pending-social',
+        { channels, maxReplies, dryRun },
+        { tags: ['social-sweep', 'dashboard'] }
+      );
+      if (dispatched.triggered) {
+        return res.json({ mode: 'trigger.dev', ...dispatched });
+      }
+    }
+    const result = await replyToAllPendingMetaMessages({ channels, maxReplies, dryRun });
+    return res.json({ mode: 'direct', ...result });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 

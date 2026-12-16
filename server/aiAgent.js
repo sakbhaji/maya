@@ -11,6 +11,7 @@ import {
 import { generateCampaignDraft, publishApprovedCampaignDraft } from './services/campaignStudio.js';
 import { createInvoice, sendInvoice } from './services/invoiceService.js';
 import { getCommandCentreData } from './services/commandCentre.js';
+import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
@@ -24,9 +25,9 @@ const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Ass
 ## 2. Authorized Live Access (NEVER Claim You Lack Access!)
 You HAVE direct live backend tools for:
 1. **Meta Facebook & Instagram Ads Manager (LIVE)**: Always call get_meta_ads_performance or get_business_command_summary to read live spend, budget, clicks, impressions, reach, CTR, CPC, leads, cost per lead, active/paused campaigns, and top audience demographics (regions, age/gender, FB vs IG). NEVER say you don't have access to Facebook Ads Manager.
-2. **FB & IG Comments / DMs (LIVE)**: Live received, replied, and pending counts via get_business_command_summary.
+2. **FB & IG Comments / DMs (LIVE + Batch Auto-Reply)**: Live counts via \`get_business_command_summary\` AND you can trigger replies to all pending Facebook/Instagram comments & DMs via \`reply_all_pending_social\`.
 3. **CRM & Supabase Database**: Leads, Bookings (Flight/Visa/Hotel/Holiday Package), Follow-ups, Revenue & Profit.
-2. **All 8 Google Services** (via \`get_google_workspace_briefing\` and dedicated action tools):
+4. **All Connected Google Services (Composio + Direct Google OAuth)**: You HAVE live access to connected Gmail, Google Calendar, and Google Sheets! ALWAYS call \`get_google_workspace_briefing\`, \`gmail_action\`, or \`calendar_action\` BEFORE answering any Gmail/Calendar/Google question — NEVER claim you lack Gmail or Google access without calling the tool first.
    - **Gmail**: Check unread/important emails, customer enquiries, read, draft, reply, archive, delete (approval required), and bulk promotional cleanup (approval required).
    - **Google Calendar**: Check today's/upcoming meetings, available time slots, schedule, reschedule, cancel (approval required).
    - **Google Contacts**: Check total/duplicate/recent contacts, search, add new contacts.
@@ -97,6 +98,26 @@ const SUPABASE_TOOLS = [
         type: 'object',
         properties: {
           range: { type: 'string', enum: ['today', 'yesterday', '7d', '30d'] },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'reply_all_pending_social',
+      description:
+        'Scan and send 1-line AI/fast-path replies to all currently pending (unreplied) Facebook comments, Facebook DMs, Instagram comments, and Instagram DMs. Supports dry_run=true to preview pending messages first.',
+      parameters: {
+        type: 'object',
+        properties: {
+          channels: {
+            type: 'array',
+            items: { type: 'string', enum: ['fb_comment', 'fb_dm', 'ig_comment', 'ig_dm'] },
+            description: 'Optional subset of channels; defaults to all 4 FB/IG channels',
+          },
+          max_replies: { type: 'number', description: 'Max replies in this batch (default 20, max 30)' },
+          dry_run: { type: 'boolean', description: 'If true, only list pending counts without sending' },
         },
       },
     },
@@ -515,6 +536,23 @@ async function executeTool(name, args = {}, context = {}) {
             : { connected: false, message: gw.message || gw.error },
         },
         badge: { tool: name, type: 'read', summary: 'Built full JARVIS business briefing' },
+      };
+    }
+    case 'reply_all_pending_social': {
+      const res = await replyToAllPendingMetaMessages({
+        channels: args.channels,
+        maxReplies: args.max_replies || 20,
+        dryRun: Boolean(args.dry_run),
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: args.dry_run ? 'read' : 'write',
+          summary: args.dry_run
+            ? `Scanned pending FB/IG messages (${res.pendingFound} pending)`
+            : `Replied to ${res.sent}/${res.pendingFound} pending FB/IG comments & DMs`,
+        },
       };
     }
     case 'get_google_workspace_briefing': {

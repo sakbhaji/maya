@@ -1,6 +1,8 @@
 import crypto from 'crypto';
-import { config, isGoogleOAuthConfigured } from '../config.js';
+import { config, isComposioConfigured, isGoogleOAuthConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
+
+const COMPOSIO_API_BASE = (process.env.COMPOSIO_BASE_URL || 'https://backend.composio.dev/api/v3.1').replace(/\/+$/, '');
 
 const GOOGLE_SCOPES = [
   'openid',
@@ -823,24 +825,282 @@ async function fetchAnalyticsMetrics(accessToken) {
   }
 }
 
-export async function getGoogleWorkspaceOverview(accountEmail = '') {
-  const { configured, accounts } = await listConnectedGoogleAccounts();
-  if (!configured) {
+async function fetchComposioGoogleAccounts() {
+  if (!isComposioConfigured) return {};
+  try {
+    const res = await fetch(`${COMPOSIO_API_BASE}/connected_accounts?limit=100`, {
+      headers: { 'x-api-key': config.composioApiKey, Accept: 'application/json' },
+    });
+    if (!res.ok) return {};
+    const json = await res.json().catch(() => ({}));
+    const items = Array.isArray(json.items) ? json.items : Array.isArray(json.data) ? json.data : [];
+    const map = {};
+    for (const item of items) {
+      const status = String(item.status || '').toUpperCase();
+      if (!['ACTIVE', 'CONNECTED'].includes(status)) continue;
+      const slug = String(item.toolkit?.slug || item.appName || item.integrationId || '').toLowerCase();
+      if (!slug) continue;
+      if (!map[slug]) {
+        map[slug] = {
+          id: item.id,
+          userId: item.user_id || item.userId || item.entityId || 'guruji-travel-admin',
+          slug,
+          email: item.connectionParams?.email || item.memberInfo?.email || null,
+        };
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+async function executeComposioTool(toolSlug, account, args = {}) {
+  if (!isComposioConfigured || !account?.id) {
+    throw new Error(`Composio account not connected for ${toolSlug}.`);
+  }
+  const res = await fetch(`${COMPOSIO_API_BASE}/tools/execute/${encodeURIComponent(toolSlug)}`, {
+    method: 'POST',
+    headers: {
+      'x-api-key': config.composioApiKey,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      connected_account_id: account.id,
+      user_id: account.userId || 'guruji-travel-admin',
+      arguments: args,
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json.successful === false) {
+    throw new Error(json.error || json.message || `Composio ${toolSlug} failed (${res.status})`);
+  }
+  return json.data || json.response_data || json;
+}
+
+async function fetchComposioGmailMetrics(gmailAccount) {
+  if (!gmailAccount) return { status: 'disconnected', importantEmails: [], cleanupMessageIds: [] };
+  try {
+    const [inboxRes, promoRes] = await Promise.all([
+      executeComposioTool('GMAIL_FETCH_EMAILS', gmailAccount, {
+        max_results: 20,
+        q: 'in:inbox',
+      }).catch(() => ({})),
+      executeComposioTool('GMAIL_FETCH_EMAILS', gmailAccount, {
+        max_results: 30,
+        q: '(category:promotions OR category:social OR in:spam) older_than:1d',
+      }).catch(() => ({})),
+    ]);
+
+    const rawMessages = Array.isArray(inboxRes.messages)
+      ? inboxRes.messages
+      : Array.isArray(inboxRes.response_data?.messages)
+      ? inboxRes.response_data.messages
+      : [];
+
+    const normalized = rawMessages.map((m) => {
+      const labelIds = Array.isArray(m.labelIds) ? m.labelIds : [];
+      const subject = m.subject || m.payload?.headers?.find?.((h) => h.name?.toLowerCase() === 'subject')?.value || '(No Subject)';
+      const from = m.sender || m.from || m.payload?.headers?.find?.((h) => h.name?.toLowerCase() === 'from')?.value || '';
+      const date = m.messageTimestamp || m.date || '';
+      const snippet = String(m.preview?.body || m.snippet || m.messageText || '').replace(/\s+/g, ' ').slice(0, 160);
+      const isUnread = labelIds.includes('UNREAD') || m.isUnread === true;
+      const isPromo = labelIds.includes('CATEGORY_PROMOTIONS') || labelIds.includes('CATEGORY_SOCIAL') || labelIds.includes('SPAM');
+      const isEnquiry = /flight|visa|booking|ticket|quote|travel|toronto|delhi|canada|india|package/i.test(`${subject} ${snippet}`);
+      return {
+        id: m.messageId || m.id || '',
+        threadId: m.threadId || '',
+        from,
+        subject,
+        date,
+        snippet,
+        isUnread,
+        isPromo,
+        isEnquiry,
+      };
+    });
+
+    const unreadEmails = normalized.filter((m) => m.isUnread);
+    const importantEmails = normalized.filter((m) => !m.isPromo).slice(0, 6);
+    const customerEnquiries = normalized.filter((m) => m.isEnquiry).length;
+
+    const promoMessages = Array.isArray(promoRes.messages)
+      ? promoRes.messages
+      : Array.isArray(promoRes.response_data?.messages)
+      ? promoRes.response_data.messages
+      : [];
+    const cleanupMessageIds = promoMessages.map((m) => m.messageId || m.id).filter(Boolean);
+    const cleanupCount = cleanupMessageIds.length;
+
+    let calmSummary = 'Inbox is calm — no urgent emails right now.';
+    if (importantEmails.length > 0 && cleanupCount > 0) {
+      calmSummary = `You have ${importantEmails.length} recent important email(s) (via Composio Gmail) and ${cleanupCount} promotional email(s) ready for cleanup.`;
+    } else if (importantEmails.length > 0) {
+      calmSummary = `You have ${importantEmails.length} recent important email(s) in Gmail (via Composio).`;
+    } else if (cleanupCount > 0) {
+      calmSummary = `No urgent emails right now. ${cleanupCount} promotional email(s) can be cleaned up with your approval.`;
+    }
+
     return {
-      configured: false,
-      connected: false,
-      accounts: [],
-      message: 'Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Vercel / .env to connect Google Workspace.',
-      syncedAt: new Date().toISOString(),
+      status: 'connected',
+      provider: 'composio',
+      unreadCount: unreadEmails.length,
+      importantCount: importantEmails.length,
+      importantEmails,
+      customerEnquiries,
+      awaitingReplies: Math.max(unreadEmails.filter((m) => !m.isPromo).length, customerEnquiries),
+      aiRepliedCount: 0,
+      cleanupCount,
+      cleanupMessageIds,
+      calmSummary,
     };
+  } catch (err) {
+    return { status: 'error', provider: 'composio', error: err.message, importantEmails: [], cleanupMessageIds: [] };
+  }
+}
+
+async function fetchComposioCalendarMetrics(calAccount) {
+  if (!calAccount) return { status: 'disconnected', events: [], availableSlots: [] };
+  try {
+    const now = new Date();
+    const endOfWeek = new Date(now.getTime() + 7 * 86400_000);
+    const res = await executeComposioTool('GOOGLECALENDAR_FIND_EVENT', calAccount, {
+      calendar_id: 'primary',
+      timeMin: now.toISOString(),
+      timeMax: endOfWeek.toISOString(),
+      single_events: true,
+      order_by: 'startTime',
+      max_results: 20,
+    });
+    const items = Array.isArray(res.items)
+      ? res.items
+      : Array.isArray(res.events)
+      ? res.events
+      : Array.isArray(res.data?.items)
+      ? res.data.items
+      : [];
+    const todayStr = now.toISOString().slice(0, 10);
+    const events = items.map((ev) => {
+      const start = ev.start?.dateTime || ev.start?.date || ev.start || '';
+      const end = ev.end?.dateTime || ev.end?.date || ev.end || '';
+      return {
+        id: ev.id || '',
+        summary: ev.summary || '(Untitled Event)',
+        start,
+        end,
+        location: ev.location || '',
+        meetLink: ev.hangoutLink || '',
+        isToday: String(start).startsWith(todayStr),
+      };
+    });
+    const todayMeetings = events.filter((e) => e.isToday);
+    const nextEvent = events[0] || null;
+    return {
+      status: 'connected',
+      provider: 'composio',
+      todayCount: todayMeetings.length,
+      upcomingCount: events.length,
+      remindersCount: events.filter((e) => !String(e.start).includes('T')).length,
+      nextMeeting: nextEvent
+        ? {
+            summary: nextEvent.summary,
+            start: nextEvent.start,
+            minutesUntil: Math.max(0, Math.round((new Date(nextEvent.start).getTime() - now.getTime()) / 60000)),
+          }
+        : null,
+      availableSlots: [],
+      events: events.slice(0, 8),
+    };
+  } catch (err) {
+    return { status: 'error', provider: 'composio', error: err.message, events: [], availableSlots: [] };
+  }
+}
+
+async function getComposioGoogleWorkspaceOverview() {
+  const composioMap = await fetchComposioGoogleAccounts();
+  const googleSlugs = ['gmail', 'googlecalendar', 'googlesheets', 'googledrive', 'googlecontacts', 'googletasks'].filter(
+    (s) => Boolean(composioMap[s])
+  );
+  if (googleSlugs.length === 0) return null;
+
+  const [gmail, calendar] = await Promise.all([
+    fetchComposioGmailMetrics(composioMap.gmail),
+    fetchComposioCalendarMetrics(composioMap.googlecalendar),
+  ]);
+
+  let totalLeads = 0;
+  if (supabase) {
+    const leadsCount = await supabase.from('leads').select('id', { count: 'exact', head: true }).catch(() => ({ count: 0 }));
+    totalLeads = Number(leadsCount?.count || 0);
   }
 
-  if (accounts.length === 0) {
+  const sheets = composioMap.googlesheets
+    ? {
+        status: 'connected',
+        provider: 'composio',
+        connectedSpreadsheetsCount: 1,
+        spreadsheets: [],
+        totalLeadsRecords: totalLeads,
+        lastSyncTime: null,
+        pendingSyncs: 0,
+        failedSyncs: 0,
+      }
+    : { status: 'disconnected', spreadsheets: [] };
+
+  const accountLabel = composioMap.gmail?.email || composioMap.googlecalendar?.email || 'Connected via Composio';
+
+  return {
+    configured: true,
+    connected: true,
+    provider: 'composio',
+    connectedServices: googleSlugs,
+    activeAccount: {
+      email: accountLabel,
+      displayName: 'Google Workspace (Composio)',
+      avatarUrl: null,
+    },
+    accounts: [
+      {
+        email: accountLabel,
+        display_name: `Composio (${googleSlugs.join(', ')})`,
+        status: 'connected',
+      },
+    ],
+    syncedAt: new Date().toISOString(),
+    services: {
+      gmail,
+      calendar,
+      contacts: { status: composioMap.googlecontacts ? 'connected' : 'disconnected', recentContacts: [] },
+      drive: { status: composioMap.googledrive ? 'connected' : 'disconnected', recentDocuments: [], importantBusinessDocs: [] },
+      sheets,
+      tasks: { status: composioMap.googletasks ? 'connected' : 'disconnected', items: [] },
+      ads: { status: 'pending', message: 'Google Ads requires GOOGLE_ADS_DEVELOPER_TOKEN & GOOGLE_ADS_CUSTOMER_ID.' },
+      analytics: { status: 'pending', message: 'Google Analytics requires GA4_PROPERTY_ID.' },
+    },
+  };
+}
+
+export async function getGoogleWorkspaceOverview(accountEmail = '') {
+  const { configured, accounts } = await listConnectedGoogleAccounts();
+  if (!configured || accounts.length === 0) {
+    const composioOverview = await getComposioGoogleWorkspaceOverview();
+    if (composioOverview) return composioOverview;
+
+    if (!configured) {
+      return {
+        configured: false,
+        connected: false,
+        accounts: [],
+        message: 'Connect Gmail / Calendar / Sheets in the Apps tab (Composio) or add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET.',
+        syncedAt: new Date().toISOString(),
+      };
+    }
     return {
       configured: true,
       connected: false,
       accounts: [],
-      message: 'No Google account connected yet. Click "Connect Google Account" to authorize.',
+      message: 'No Google account connected yet. Connect via Apps tab (Composio) or click "Connect Google Account".',
       syncedAt: new Date().toISOString(),
     };
   }
@@ -965,7 +1225,74 @@ export async function executeGmailAction({
   attachment = null,
   approvedByClient = false,
 }) {
-  const { accessToken } = await getValidAccessToken(accountEmail);
+  let accessToken = null;
+  try {
+    const tokenRes = await getValidAccessToken(accountEmail);
+    accessToken = tokenRes.accessToken;
+  } catch (oauthErr) {
+    const composioMap = await fetchComposioGoogleAccounts();
+    const gmailAcc = composioMap.gmail;
+    if (!gmailAcc) throw oauthErr;
+
+    if (action === 'read') {
+      if (!messageId) throw new Error('messageId is required to read an email.');
+      return executeComposioTool('GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID', gmailAcc, { message_id: messageId });
+    }
+    if (action === 'draft') {
+      if (!to) throw new Error('Recipient "to" email is required.');
+      return executeComposioTool('GMAIL_CREATE_EMAIL_DRAFT', gmailAcc, {
+        recipient_email: to,
+        subject: subject || '(No Subject)',
+        body: body || '',
+      });
+    }
+    if (action === 'send' || action === 'reply') {
+      if (!to) throw new Error('Recipient "to" email is required.');
+      return executeComposioTool('GMAIL_SEND_EMAIL', gmailAcc, {
+        recipient_email: to,
+        subject: subject || '(No Subject)',
+        body: body || '',
+      });
+    }
+    if (action === 'archive') {
+      if (!messageId) throw new Error('messageId is required to archive.');
+      return executeComposioTool('GMAIL_ADD_LABEL_TO_EMAIL', gmailAcc, {
+        message_id: messageId,
+        remove_label_ids: ['INBOX'],
+      });
+    }
+    if (action === 'delete') {
+      if (approvedByClient !== true) {
+        throw new Error('Explicit client approval (approvedByClient: true) is required before deleting emails.');
+      }
+      if (!messageId) throw new Error('messageId is required to delete.');
+      return executeComposioTool('GMAIL_MOVE_TO_TRASH', gmailAcc, { message_id: messageId });
+    }
+    if (action === 'bulk_cleanup_promotions') {
+      if (approvedByClient !== true) {
+        throw new Error('Explicit client approval (approvedByClient: true) is required before bulk deleting promotional emails.');
+      }
+      let ids = Array.isArray(messageIds) ? messageIds.filter(Boolean) : [];
+      if (ids.length === 0) {
+        const promoRes = await executeComposioTool('GMAIL_FETCH_EMAILS', gmailAcc, {
+          max_results: 30,
+          q: '(category:promotions OR category:social OR in:spam) older_than:1d',
+        });
+        const msgs = Array.isArray(promoRes.messages) ? promoRes.messages : [];
+        ids = msgs.map((m) => m.messageId || m.id).filter(Boolean);
+      }
+      if (ids.length === 0) return { trashedCount: 0, message: 'No promotional/unnecessary emails left to delete.' };
+      await Promise.all(
+        ids.slice(0, 30).map((id) => executeComposioTool('GMAIL_MOVE_TO_TRASH', gmailAcc, { message_id: id }).catch(() => null))
+      );
+      return {
+        provider: 'composio',
+        trashedCount: Math.min(ids.length, 30),
+        message: `Moved ${Math.min(ids.length, 30)} promotional/unnecessary emails to Trash via Composio Gmail.`,
+      };
+    }
+    throw new Error(`Unsupported Gmail action: ${action}`);
+  }
 
   if (action === 'read') {
     if (!messageId) throw new Error('messageId is required to read an email.');
@@ -1069,7 +1396,50 @@ export async function executeCalendarAction({
   description = '',
   approvedByClient = false,
 }) {
-  const { accessToken } = await getValidAccessToken(accountEmail);
+  let accessToken = null;
+  try {
+    const tokenRes = await getValidAccessToken(accountEmail);
+    accessToken = tokenRes.accessToken;
+  } catch (oauthErr) {
+    const composioMap = await fetchComposioGoogleAccounts();
+    const calAcc = composioMap.googlecalendar;
+    if (!calAcc) throw oauthErr;
+
+    if (action === 'schedule') {
+      if (!summary || !startTime) throw new Error('summary and startTime (ISO) are required to schedule a meeting.');
+      const end = endTime || new Date(new Date(startTime).getTime() + 30 * 60000).toISOString();
+      return executeComposioTool('GOOGLECALENDAR_CREATE_EVENT', calAcc, {
+        calendar_id: 'primary',
+        summary,
+        description,
+        start_datetime: startTime,
+        end_datetime: end,
+        attendees: (Array.isArray(attendees) ? attendees : []).filter(Boolean),
+      });
+    }
+    if (action === 'reschedule') {
+      if (!eventId || !startTime) throw new Error('eventId and new startTime are required to reschedule.');
+      const end = endTime || new Date(new Date(startTime).getTime() + 30 * 60000).toISOString();
+      return executeComposioTool('GOOGLECALENDAR_PATCH_EVENT', calAcc, {
+        calendar_id: 'primary',
+        event_id: eventId,
+        ...(summary ? { summary } : {}),
+        start_datetime: startTime,
+        end_datetime: end,
+      });
+    }
+    if (action === 'cancel') {
+      if (approvedByClient !== true) {
+        throw new Error('Explicit client approval (approvedByClient: true) is required before cancelling a calendar event.');
+      }
+      if (!eventId) throw new Error('eventId is required to cancel.');
+      return executeComposioTool('GOOGLECALENDAR_DELETE_EVENT', calAcc, {
+        calendar_id: 'primary',
+        event_id: eventId,
+      });
+    }
+    throw new Error(`Unsupported Calendar action: ${action}`);
+  }
 
   if (action === 'schedule') {
     if (!summary || !startTime) throw new Error('summary and startTime (ISO) are required to schedule a meeting.');

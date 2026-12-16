@@ -1,5 +1,8 @@
 import { logger, task } from '@trigger.dev/sdk';
-import { processMetaWebhookPayload } from '../server/services/metaAutoReply.js';
+import {
+  processMetaWebhookPayload,
+  replyToAllPendingMetaMessages,
+} from '../server/services/metaAutoReply.js';
 
 /**
  * Event-driven background execution for Facebook & Instagram (and future WhatsApp) AI replies.
@@ -25,3 +28,29 @@ export const metaSocialReplyTask = task({
     return summary;
   },
 });
+
+/**
+ * On-demand batch sweep for all currently unreplied Facebook & Instagram comments and DMs.
+ * Uses zero-token fast path for greetings/price checks and concise 1-line AI for complex messages.
+ */
+export const replyAllPendingSocialTask = task({
+  id: 'reply-all-pending-social',
+  maxDuration: 120,
+  retry: {
+    maxAttempts: 2,
+    minTimeoutInMs: 2000,
+    maxTimeoutInMs: 15000,
+    factor: 2,
+  },
+  run: async (payload?: { channels?: string[]; maxReplies?: number; dryRun?: boolean }) => {
+    logger.info('Running on-demand sweep for pending FB/IG comments and DMs', payload || {});
+    const summary = await replyToAllPendingMetaMessages({
+      channels: payload?.channels,
+      maxReplies: payload?.maxReplies ?? 20,
+      dryRun: Boolean(payload?.dryRun),
+    });
+    logger.info('Pending FB/IG reply sweep completed', summary);
+    return summary;
+  },
+});
+

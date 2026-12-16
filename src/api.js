@@ -32,6 +32,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ message }),
     }),
+  replyAllPendingSocial: (body = {}) =>
+    request('/api/dashboard/reply-pending-social', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getCommandCentreExportUrl: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return `/api/dashboard/export${qs ? `?${qs}` : ''}`;

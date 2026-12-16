@@ -706,3 +706,336 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
     results,
   };
 }
+
+async function getGraphJson(endpointPath, accessToken, fetchFn = fetch) {
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${endpointPath.replace(/^\/+/, '')}`;
+  const res = await fetchWithTimeout(
+    fetchFn,
+    url,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+      },
+    },
+    GRAPH_TIMEOUT_MS
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Graph API HTTP ${res.status}`);
+  }
+  return data;
+}
+
+/**
+ * On-demand sweep that finds unreplied Facebook & Instagram comments and DMs,
+ * generates zero-token fast-path or concise 1-line AI replies, sends them via
+ * Meta Graph API v27.0, prevents duplicates via Supabase + in-memory dedup,
+ * and returns social-reply-agent to Sleeping immediately.
+ */
+export async function replyToAllPendingMetaMessages({
+  channels = ['fb_comment', 'fb_dm', 'ig_comment', 'ig_dm'],
+  maxReplies = 20,
+  dryRun = false,
+} = {}, deps = {}) {
+  const fetchFn = deps.fetchFn || fetch;
+  const activeChannels = new Set(Array.isArray(channels) && channels.length > 0 ? channels : ['fb_comment', 'fb_dm', 'ig_comment', 'ig_dm']);
+  const cap = Math.max(1, Math.min(30, Number(maxReplies) || 20));
+
+  const pageToken = config.metaPageAccessToken;
+  const igToken = config.instagramAccessToken || pageToken;
+  const pageId = String(config.metaFacebookPageId || '').trim();
+  const igAccountId = String(config.metaInstagramAccountId || '').trim();
+  const igUsername = String(config.metaInstagramUsername || '').toLowerCase();
+
+  // Load already-replied event IDs from Supabase for cross-invocation duplicate protection
+  const alreadyRepliedIds = new Set();
+  if (supabase) {
+    try {
+      const { data: logs } = await supabase
+        .from('meta_reply_logs')
+        .select('event_id')
+        .eq('status', 'sent')
+        .order('created_at', { ascending: false })
+        .limit(500);
+      for (const row of logs || []) {
+        if (row.event_id) alreadyRepliedIds.add(String(row.event_id));
+      }
+    } catch {
+      // ignore if table not created yet
+    }
+  }
+
+  const pendingEvents = [];
+  const errors = [];
+
+  // 1. Facebook Comments
+  if (activeChannels.has('fb_comment') && pageToken && pageId) {
+    try {
+      const posts = await getGraphJson(
+        `${encodeURIComponent(pageId)}/posts?fields=id,created_time,comments.limit(50){id,from,message,created_time,comments.limit(10){id,from,created_time}}&limit=15`,
+        pageToken,
+        fetchFn
+      );
+      for (const post of posts.data || []) {
+        for (const c of post.comments?.data || []) {
+          const commentId = String(c.id || '').trim();
+          const authorId = String(c.from?.id || '').trim();
+          const text = String(c.message || '').trim();
+          if (!commentId || !text || isSelfActor(authorId, c.from?.name || '')) continue;
+          const hasPageReply = (c.comments?.data || []).some((r) => isSelfActor(r.from?.id, r.from?.name || ''));
+          if (hasPageReply || alreadyRepliedIds.has(commentId)) continue;
+          pendingEvents.push({
+            platform: 'facebook',
+            channel: 'fb_comment',
+            eventId: commentId,
+            dedupKey: `page:comment:${commentId}`,
+            commentId,
+            postId: post.id,
+            senderId: authorId,
+            senderName: c.from?.name || '',
+            text,
+          });
+        }
+      }
+    } catch (err) {
+      errors.push(`fb_comment: ${err.message}`);
+    }
+  }
+
+  // 2. Facebook DMs (Messenger)
+  if (activeChannels.has('fb_dm') && pageToken && pageId) {
+    try {
+      const convs = await getGraphJson(
+        `${encodeURIComponent(pageId)}/conversations?platform=messenger&fields=id,updated_time,messages.limit(5){id,from,message,created_time}&limit=20`,
+        pageToken,
+        fetchFn
+      );
+      for (const conv of convs.data || []) {
+        const latest = (conv.messages?.data || [])[0];
+        if (!latest) continue;
+        const msgId = String(latest.id || '').trim();
+        const senderId = String(latest.from?.id || '').trim();
+        const text = String(latest.message || '').trim();
+        if (!msgId || !senderId || !text) continue;
+        if (isSelfActor(senderId, latest.from?.name || '') || alreadyRepliedIds.has(msgId)) continue;
+        pendingEvents.push({
+          platform: 'facebook',
+          channel: 'fb_dm',
+          eventId: msgId,
+          dedupKey: `page:dm:${msgId}`,
+          senderId,
+          senderName: latest.from?.name || '',
+          recipientId: pageId,
+          text,
+        });
+      }
+    } catch (err) {
+      errors.push(`fb_dm: ${err.message}`);
+    }
+  }
+
+  // 3. Instagram Comments
+  if (activeChannels.has('ig_comment') && igToken && igAccountId) {
+    try {
+      const media = await getGraphJson(
+        `${encodeURIComponent(igAccountId)}/media?fields=id,timestamp,comments.limit(50){id,username,text,timestamp,replies.limit(10){id,username,timestamp}}&limit=15`,
+        igToken,
+        fetchFn
+      );
+      for (const m of media.data || []) {
+        for (const c of m.comments?.data || []) {
+          const commentId = String(c.id || '').trim();
+          const username = String(c.username || '').trim();
+          const text = String(c.text || '').trim();
+          if (!commentId || !text || (igUsername && username.toLowerCase() === igUsername)) continue;
+          const hasReply = (c.replies?.data || []).some(
+            (r) => igUsername && String(r.username || '').toLowerCase() === igUsername
+          );
+          if (hasReply || alreadyRepliedIds.has(commentId)) continue;
+          pendingEvents.push({
+            platform: 'instagram',
+            channel: 'ig_comment',
+            eventId: commentId,
+            dedupKey: `instagram:comment:${commentId}`,
+            commentId,
+            mediaId: m.id,
+            senderId: '',
+            senderName: username,
+            text,
+          });
+        }
+      }
+    } catch (err) {
+      errors.push(`ig_comment: ${err.message}`);
+    }
+  }
+
+  // 4. Instagram DMs
+  if (activeChannels.has('ig_dm') && igToken && (pageId || igAccountId)) {
+    try {
+      let convs = null;
+      try {
+        convs = await getGraphJson(
+          `${encodeURIComponent(pageId || igAccountId)}/conversations?platform=instagram&fields=id,updated_time,messages.limit(5){id,from,message,created_time}&limit=20`,
+          pageToken || igToken,
+          fetchFn
+        );
+      } catch {
+        convs = await getGraphJson(
+          `${encodeURIComponent(igAccountId)}/conversations?platform=instagram&fields=id,updated_time,messages.limit(5){id,from,message,created_time}&limit=20`,
+          igToken,
+          fetchFn
+        );
+      }
+      for (const conv of convs?.data || []) {
+        const latest = (conv.messages?.data || [])[0];
+        if (!latest) continue;
+        const msgId = String(latest.id || '').trim();
+        const senderId = String(latest.from?.id || '').trim();
+        const senderName = String(latest.from?.username || latest.from?.name || '').trim();
+        const text = String(latest.message || '').trim();
+        if (!msgId || !senderId || !text) continue;
+        if (isSelfActor(senderId, senderName) || alreadyRepliedIds.has(msgId)) continue;
+        pendingEvents.push({
+          platform: 'instagram',
+          channel: 'ig_dm',
+          eventId: msgId,
+          dedupKey: `instagram:dm:${msgId}`,
+          senderId,
+          senderName,
+          recipientId: igAccountId,
+          text,
+        });
+      }
+    } catch (err) {
+      errors.push(`ig_dm: ${err.message}`);
+    }
+  }
+
+  const byChannel = { fb_comment: 0, fb_dm: 0, ig_comment: 0, ig_dm: 0 };
+  for (const ev of pendingEvents) {
+    if (byChannel[ev.channel] !== undefined) byChannel[ev.channel] += 1;
+  }
+
+  if (dryRun || pendingEvents.length === 0) {
+    return {
+      dryRun,
+      pendingFound: pendingEvents.length,
+      sent: 0,
+      skipped: 0,
+      failed: 0,
+      fastPathCount: 0,
+      tokensSaved: 0,
+      byChannel,
+      errors,
+      preview: pendingEvents.slice(0, 10).map((e) => ({
+        channel: e.channel,
+        sender: e.senderName || e.senderId,
+        text: e.text.slice(0, 80),
+      })),
+    };
+  }
+
+  const batch = pendingEvents.slice(0, cap);
+  await setAgentState('social-reply-agent', 'Social Auto-Reply Agent (FB/IG/WA)', 'Processing', {
+    skillId: 'customer-communication',
+    summary: `Replying to ${batch.length} pending FB/IG message(s)`,
+  });
+
+  let sent = 0;
+  let skipped = 0;
+  let failed = 0;
+  let fastPathCount = 0;
+  let tokensSaved = 0;
+  const details = [];
+
+  for (const event of batch) {
+    const started = Date.now();
+    if (!claimEvent(event.dedupKey)) {
+      skipped += 1;
+      continue;
+    }
+    const metaOut = { usedFastPath: false, tokensSaved: 0 };
+    try {
+      const replyText = enforceSingleLine(
+        await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, { ...deps, metaOut })
+      );
+      if (!replyText) throw new Error('Generated empty reply');
+      const graphResp = await sendMetaReply(event, replyText, deps);
+      const replyId = graphResp?.id || graphResp?.message_id || null;
+      markEventStatus(event.dedupKey, 'sent');
+      sent += 1;
+      if (metaOut.usedFastPath) fastPathCount += 1;
+      tokensSaved += metaOut.tokensSaved || 0;
+
+      const durationMs = Date.now() - started;
+      logReplyAudit({
+        status: 'sent',
+        platform: event.platform,
+        channel: event.channel,
+        eventId: event.eventId,
+        replyId,
+        durationMs,
+      });
+      await recordExecutionLog({
+        eventKey: event.dedupKey,
+        eventSource: `${event.channel}:batch`,
+        agentName: 'Social Auto-Reply Agent (FB/IG/WA)',
+        skillId: 'customer-communication',
+        status: 'Completed',
+        usedFastPath: metaOut.usedFastPath,
+        tokensSaved: metaOut.tokensSaved,
+        estimatedCostUsd: metaOut.usedFastPath ? 0 : 0.0003,
+        durationMs,
+      });
+      details.push({
+        channel: event.channel,
+        sender: event.senderName || event.senderId,
+        status: 'sent',
+        fastPath: metaOut.usedFastPath,
+        replyText,
+      });
+    } catch (err) {
+      if (!err.httpStatus || err.httpStatus >= 500) releaseEvent(event.dedupKey);
+      else markEventStatus(event.dedupKey, 'failed');
+      failed += 1;
+      logReplyAudit({
+        status: 'failed',
+        platform: event.platform,
+        channel: event.channel,
+        eventId: event.eventId,
+        reason: err.message,
+        durationMs: Date.now() - started,
+      });
+      details.push({
+        channel: event.channel,
+        sender: event.senderName || event.senderId,
+        status: 'failed',
+        error: err.message,
+      });
+    }
+  }
+
+  await setAgentState('social-reply-agent', 'Social Auto-Reply Agent (FB/IG/WA)', 'Sleeping', {
+    skillId: 'customer-communication',
+    summary: `Batch reply complete: ${sent} sent, ${failed} failed — returned to Sleeping`,
+  });
+
+  return {
+    dryRun: false,
+    pendingFound: pendingEvents.length,
+    processed: batch.length,
+    remainingPending: Math.max(0, pendingEvents.length - batch.length),
+    sent,
+    skipped,
+    failed,
+    fastPathCount,
+    tokensSaved,
+    byChannel,
+    errors,
+    details,
+  };
+}

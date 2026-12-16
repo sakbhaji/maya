@@ -184,6 +184,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
   const [syncNotice, setSyncNotice] = useState(null);
   const [syncingSheets, setSyncingSheets] = useState(false);
   const [runningTriggerTest, setRunningTriggerTest] = useState(false);
+  const [replyingSocial, setReplyingSocial] = useState(false);
 
   const loadData = useCallback(
     async (silent = false, forceLive = false) => {
@@ -303,6 +304,26 @@ export function DashboardView({ onAskAI, onNavigate }) {
       setSyncNotice({ type: 'error', text: err.message });
     } finally {
       setRunningTriggerTest(false);
+    }
+  };
+
+  const handleReplyAllPendingSocial = async () => {
+    setReplyingSocial(true);
+    setSyncNotice(null);
+    try {
+      const res = await api.replyAllPendingSocial({ maxReplies: 20 });
+      setSyncNotice({
+        type: res.failed > 0 && res.sent === 0 ? 'error' : 'success',
+        text:
+          res.pendingFound === 0
+            ? 'All caught up! No pending FB/IG comments or DMs need a reply.'
+            : `Replied to ${res.sent}/${res.pendingFound} pending FB/IG messages (${res.fastPathCount || 0} zero-token fast path, ${res.failed || 0} failed).`,
+      });
+      setTimeout(() => loadData(true, true), 1200);
+    } catch (err) {
+      setSyncNotice({ type: 'error', text: err.message });
+    } finally {
+      setReplyingSocial(false);
     }
   };
 
@@ -924,9 +945,20 @@ export function DashboardView({ onAskAI, onNavigate }) {
                 Real enquiries, comments, DMs, AI response rate & speed
               </p>
             </div>
-            {integrations.metaReplyLogsTable !== 'connected' && (
-              <StatusPill status="pending" label="Run SQL for meta_reply_logs" />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleReplyAllPendingSocial}
+                disabled={replyingSocial}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/35 text-purple-200 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+                title="Send 1-line AI/fast-path replies to all unreplied Facebook & Instagram comments and DMs"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${replyingSocial ? 'animate-spin' : ''}`} />
+                {replyingSocial ? 'Replying Pending...' : 'Reply All Pending (FB/IG)'}
+              </button>
+              {integrations.metaReplyLogsTable !== 'connected' && (
+                <StatusPill status="pending" label="Run SQL for meta_reply_logs" />
+              )}
+            </div>
           </div>
 
           {/* 4 Channel Enquiry Boxes */}
