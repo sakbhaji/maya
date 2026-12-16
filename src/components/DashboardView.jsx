@@ -312,12 +312,18 @@ export function DashboardView({ onAskAI, onNavigate }) {
     setSyncNotice(null);
     try {
       const res = await api.replyAllPendingSocial({ maxReplies: 20 });
+      const old24hNote =
+        res.skippedOutside24h > 0
+          ? ` (${res.skippedOutside24h} old DM(s) >24h skipped due to Meta 24h policy — reply manually in Meta Business Suite.)`
+          : '';
       setSyncNotice({
-        type: res.failed > 0 && res.sent === 0 ? 'error' : 'success',
+        type: res.failed > 0 && res.sent === 0 ? 'error' : res.pendingFound === 0 && res.skippedOutside24h > 0 ? 'pending' : 'success',
         text:
           res.pendingFound === 0
-            ? 'All caught up! No pending FB/IG comments or DMs need a reply.'
-            : `Replied to ${res.sent}/${res.pendingFound} pending FB/IG messages (${res.fastPathCount || 0} zero-token fast path, ${res.failed || 0} failed).`,
+            ? res.skippedOutside24h > 0
+              ? `No replyable messages within Meta's 24h window.${old24hNote}`
+              : 'All caught up! No pending FB/IG comments or DMs need a reply.'
+            : `Replied to ${res.sent}/${res.pendingFound} pending FB/IG messages (${res.fastPathCount || 0} zero-token fast path, ${res.failed || 0} failed).${old24hNote}`,
       });
       setTimeout(() => loadData(true, true), 1200);
     } catch (err) {

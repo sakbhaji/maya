@@ -318,11 +318,14 @@ export async function sendInvoice({ invoiceId, channels = ['email'], email = '',
   }
 
   if (supabase && sentVia.length > 0) {
-    await supabase
-      .from('invoices')
-      .update({ sent_via: sentVia, status: 'Sent', updated_at: new Date().toISOString() })
-      .eq('id', invoice.id)
-      .catch(() => {});
+    try {
+      await supabase
+        .from('invoices')
+        .update({ sent_via: sentVia, status: 'Sent', updated_at: new Date().toISOString() })
+        .eq('id', invoice.id);
+    } catch {
+      // Non-blocking
+    }
   }
 
   return { invoiceId: invoice.id, invoiceNumber: invoice.invoice_number, pdfUrl, results };

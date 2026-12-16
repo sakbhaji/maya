@@ -542,17 +542,18 @@ export async function runCreatorCriticWorkflow({
   });
 
   if (!dryRun && finalStatus === 'Awaiting Approval' && supabase) {
-    await supabase
-      .from('ai_agent_tasks')
-      .insert({
+    try {
+      await supabase.from('ai_agent_tasks').insert({
         agent_name: `Creator/Critic (${skill.skill_id})`,
         agent_role: 'Critic',
         task_title: `${skill.skill_id}: ${String(prompt).slice(0, 70)}`,
         status: 'Pending Approval',
         review_verdict: criticVerdict,
         notes: `${criticIssues.join(' ')} | Draft: ${creatorRes.text.slice(0, 260)}`,
-      })
-      .catch(() => {});
+      });
+    } catch {
+      // Non-blocking
+    }
   }
 
   // Return agent to Sleeping (or Awaiting Approval if paused for Pankaj Ji)

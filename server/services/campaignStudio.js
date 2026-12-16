@@ -245,22 +245,25 @@ Return ONLY valid JSON:
 
   let savedTask = null;
   if (supabase) {
-    const { data } = await supabase
-      .from('ai_agent_tasks')
-      .insert({
-        agent_name: 'Campaign Creator + Critic',
-        agent_role: 'Creator',
-        task_title: creatorDraft.campaignName || `Campaign: ${offer.slice(0, 48)}`,
-        status: 'Pending Approval',
-        review_verdict: criticReview?.verdict === 'Approved' ? 'Approved' : 'Revision Requested',
-        estimated_cost_usd: 0.0012,
-        tokens_used: 950,
-        notes: JSON.stringify(recordPayload),
-      })
-      .select('*')
-      .single()
-      .catch(() => ({ data: null }));
-    savedTask = data || null;
+    try {
+      const { data } = await supabase
+        .from('ai_agent_tasks')
+        .insert({
+          agent_name: 'Campaign Creator + Critic',
+          agent_role: 'Creator',
+          task_title: creatorDraft.campaignName || `Campaign: ${offer.slice(0, 48)}`,
+          status: 'Pending Approval',
+          review_verdict: criticReview?.verdict === 'Approved' ? 'Approved' : 'Revision Requested',
+          estimated_cost_usd: 0.0012,
+          tokens_used: 950,
+          notes: JSON.stringify(recordPayload),
+        })
+        .select('*')
+        .single();
+      savedTask = data || null;
+    } catch {
+      savedTask = null;
+    }
   }
 
   return {
@@ -388,14 +391,17 @@ export async function publishApprovedCampaignDraft(taskId, approvedBy = 'Client'
 
   const metaCampaignId = campRes.data?.id || null;
   if (supabase && taskId) {
-    await supabase
-      .from('ai_agent_tasks')
-      .update({
-        status: 'Completed',
-        review_verdict: 'Approved',
-      })
-      .eq('id', taskId)
-      .catch(() => {});
+    try {
+      await supabase
+        .from('ai_agent_tasks')
+        .update({
+          status: 'Completed',
+          review_verdict: 'Approved',
+        })
+        .eq('id', taskId);
+    } catch {
+      // Non-blocking
+    }
   }
 
   return {

@@ -770,6 +770,11 @@ export async function replyToAllPendingMetaMessages({
 
   const pendingEvents = [];
   const errors = [];
+  // Meta Messaging Policy: Automated DM replies are strictly blocked after 24 hours of customer's last message.
+  const META_DM_WINDOW_MS = 23.5 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  let skippedOutside24h = 0;
+  const skippedOutside24hByChannel = { fb_dm: 0, ig_dm: 0 };
 
   // 1. Facebook Comments
   if (activeChannels.has('fb_comment') && pageToken && pageId) {
@@ -821,6 +826,12 @@ export async function replyToAllPendingMetaMessages({
         const text = String(latest.message || '').trim();
         if (!msgId || !senderId || !text) continue;
         if (isSelfActor(senderId, latest.from?.name || '') || alreadyRepliedIds.has(msgId)) continue;
+        const msgTs = latest.created_time ? new Date(latest.created_time).getTime() : 0;
+        if (msgTs && nowMs - msgTs > META_DM_WINDOW_MS) {
+          skippedOutside24h += 1;
+          skippedOutside24hByChannel.fb_dm += 1;
+          continue;
+        }
         pendingEvents.push({
           platform: 'facebook',
           channel: 'fb_dm',
@@ -899,6 +910,12 @@ export async function replyToAllPendingMetaMessages({
         const text = String(latest.message || '').trim();
         if (!msgId || !senderId || !text) continue;
         if (isSelfActor(senderId, senderName) || alreadyRepliedIds.has(msgId)) continue;
+        const msgTs = latest.created_time ? new Date(latest.created_time).getTime() : 0;
+        if (msgTs && nowMs - msgTs > META_DM_WINDOW_MS) {
+          skippedOutside24h += 1;
+          skippedOutside24hByChannel.ig_dm += 1;
+          continue;
+        }
         pendingEvents.push({
           platform: 'instagram',
           channel: 'ig_dm',
@@ -926,6 +943,8 @@ export async function replyToAllPendingMetaMessages({
       pendingFound: pendingEvents.length,
       sent: 0,
       skipped: 0,
+      skippedOutside24h,
+      skippedOutside24hByChannel,
       failed: 0,
       fastPathCount: 0,
       tokensSaved: 0,
@@ -1031,6 +1050,8 @@ export async function replyToAllPendingMetaMessages({
     remainingPending: Math.max(0, pendingEvents.length - batch.length),
     sent,
     skipped,
+    skippedOutside24h,
+    skippedOutside24hByChannel,
     failed,
     fastPathCount,
     tokensSaved,

@@ -52,7 +52,10 @@ export function decryptToken(payload) {
 
 function resolveRedirectUri(origin = '') {
   if (config.googleRedirectUri) return config.googleRedirectUri;
-  const base = (origin || config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+  let base = (origin || config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+  if (/^https?:\/\/gurujitravel\.online$/i.test(base)) {
+    base = 'https://www.gurujitravel.online';
+  }
   return `${base}/api/google/callback`;
 }
 
@@ -1031,8 +1034,12 @@ async function getComposioGoogleWorkspaceOverview() {
 
   let totalLeads = 0;
   if (supabase) {
-    const leadsCount = await supabase.from('leads').select('id', { count: 'exact', head: true }).catch(() => ({ count: 0 }));
-    totalLeads = Number(leadsCount?.count || 0);
+    try {
+      const leadsCount = await supabase.from('leads').select('id', { count: 'exact', head: true });
+      totalLeads = Number(leadsCount?.count || 0);
+    } catch {
+      totalLeads = 0;
+    }
   }
 
   const sheets = composioMap.googlesheets
@@ -1132,17 +1139,18 @@ export async function getGoogleWorkspaceOverview(accountEmail = '') {
     };
 
     if (supabase) {
-      await supabase
-        .from('google_workspace_cache')
-        .upsert(
+      try {
+        await supabase.from('google_workspace_cache').upsert(
           {
             account_email: account.email,
             snapshot_json: snapshot.services,
             synced_at: snapshot.syncedAt,
           },
           { onConflict: 'account_email' }
-        )
-        .catch(() => {});
+        );
+      } catch {
+        // Non-blocking cache write
+      }
     }
 
     return snapshot;
