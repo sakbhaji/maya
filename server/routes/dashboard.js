@@ -8,6 +8,7 @@ import {
   updateMetaCampaignStatus,
 } from '../services/commandCentre.js';
 import { replyToAllPendingMetaMessages } from '../services/metaAutoReply.js';
+import { syncSocialLeadsToCrm } from '../services/socialLeadCapture.js';
 import { isTriggerConfigured, triggerTask } from '../services/triggerClient.js';
 
 const router = express.Router();
@@ -147,6 +148,17 @@ router.post('/reply-pending-social', async (req, res) => {
     }
     const result = await replyToAllPendingMetaMessages({ channels, maxReplies, dryRun });
     return res.json({ mode: 'direct', ...result });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Sync all FB/IG DMs, organic comments & Ad comments into CRM leads + follow-ups + WhatsApp Hello greetings
+router.post('/sync-social-leads', async (req, res) => {
+  try {
+    const { maxThreads = 35, sendWhatsApp = true } = req.body || {};
+    const result = await syncSocialLeadsToCrm({ maxThreads, sendWhatsApp });
+    return res.json(result);
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

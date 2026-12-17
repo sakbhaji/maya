@@ -1,11 +1,13 @@
 import { config, isGeminiConfigured, isMetaAIConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { recordExecutionLog, setAgentState, tryZeroTokenFastPath } from './skillLoader.js';
+import { captureSocialEnquiryLead } from './socialLeadCapture.js';
 
 const WHATSAPP_DISPLAY = config.customerWhatsAppDisplay || '+1 (416) 827-4163';
 
 const GREETING_REPLY_EN = `Hello! 😊 Need assistance with flight tickets, visas or tour packages? Connect with us on WhatsApp at ${WHATSAPP_DISPLAY}.`;
 const PRICE_REPLY_EN = `Please share your travel requirements on WhatsApp at ${WHATSAPP_DISPLAY} so our team can offer you the best price.`;
+const NO_WHATSAPP_REPLY_EN = `No problem at all! 😊 Please share your departure city, destination, travel dates, and calling number right here in DM, and our team will assist you right away.`;
 
 const DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 const DEDUP_MAX_SIZE = 10000;
@@ -111,20 +113,28 @@ function isEnglishPriceEnquiry(text) {
   );
 }
 
+function isNoWhatsAppMessage(text) {
+  const lower = String(text || '').toLowerCase();
+  return /\b(don'?t\s+have\s+whatsapp|do\s+not\s+have\s+whatsapp|no\s+whatsapp|dont\s+use\s+whatsapp|don'?t\s+use\s+whatsapp|not\s+on\s+whatsapp|whatsapp\s+nahi|whatsapp\s+nhi)\b/i.test(
+    lower
+  );
+}
+
 const SOCIAL_SYSTEM_PROMPT = `You are the official social media assistant for Guruji Travel, a Canada-based travel agency offering flight tickets (including Canada–India flights), visa services, hotel reservations, and tour packages.
 
 STRICT RULES — FOLLOW EVERY SINGLE ONE:
 1. Reply in STRICTLY ONE SINGLE LINE (no line breaks, no bullet points, no markdown, no quotes around the reply).
 2. Be friendly, warm, and professional.
 3. Respond in the EXACT language and script the customer used: English, Hindi (Devanagari or Hinglish), or Punjabi (Gurmukhi or Roman Punjabi).
-4. If the customer only says hello/hi (in English, Hindi, or Punjabi):
+4. If the customer says they do NOT have WhatsApp, NEVER ask them to message on WhatsApp again — warmly ask for their route, travel dates, and calling number directly in DM.
+5. If the customer only says hello/hi (in English, Hindi, or Punjabi):
    - In English, reply verbatim: "${GREETING_REPLY_EN}"
    - In Hindi or Punjabi, give the exact same friendly one-line greeting offering help with flight tickets, visas, or tour packages and inviting them to connect on WhatsApp at ${WHATSAPP_DISPLAY}.
-5. If the customer asks about price, fare, cost, rate, charges, or quotation:
+6. If the customer asks about price, fare, cost, rate, charges, or quotation:
    - In English, reply verbatim: "${PRICE_REPLY_EN}"
    - In Hindi or Punjabi, give the exact same friendly one-line reply asking them to share their travel requirements on WhatsApp at ${WHATSAPP_DISPLAY} so our team can offer the best price.
-6. For ALL OTHER enquiries (general questions about services, destinations, documents, airlines, visa process, office/contact, etc.): answer directly, helpfully, and concisely in one line WITHOUT unnecessarily redirecting to WhatsApp.
-7. NEVER invent ticket prices, live seat availability, flight schedules, or visa approval guarantees.`;
+7. For ALL OTHER enquiries (general questions about services, destinations, documents, airlines, visa process, office/contact, etc.): answer directly, helpfully, and concisely in one line WITHOUT unnecessarily redirecting to WhatsApp.
+8. NEVER invent ticket prices, live seat availability, flight schedules, or visa approval guarantees.`;
 
 async function fetchWithTimeout(fetchFn, url, options, timeoutMs) {
   const controller = new AbortController();
@@ -233,6 +243,12 @@ async function callGeminiSingleLine(userText, contextLabel, fetchFn) {
 export async function generateMetaAutoReply(userText, contextLabel = 'social', deps = {}) {
   const fetchFn = deps.fetchFn || fetch;
   const trimmed = String(userText || '').trim();
+
+  // Customer says they don't have WhatsApp — handle right in DM without pushing WhatsApp again
+  if (isNoWhatsAppMessage(trimmed)) {
+    if (deps.metaOut) { deps.metaOut.usedFastPath = true; deps.metaOut.tokensSaved = 420; }
+    return NO_WHATSAPP_REPLY_EN;
+  }
 
   // Zero-token fast path for English, Hindi, Hinglish & Punjabi simple greetings and price enquiries
   const fast = tryZeroTokenFastPath(trimmed);
@@ -635,6 +651,21 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
         const replyId = graphResp?.id || graphResp?.message_id || null;
         markEventStatus(event.dedupKey, 'sent');
 
+        // Automatically save customer enquiry into Supabase leads + schedule follow-up + WhatsApp Hello if phone provided
+        try {
+          await captureSocialEnquiryLead({
+            clientName: event.senderName || event.senderId || '',
+            platform: event.platform,
+            channel: event.channel,
+            text: event.text,
+            eventId: event.eventId,
+            autoSendWhatsApp: true,
+            fetchFn: deps.fetchFn || fetch,
+          });
+        } catch {
+          // non-blocking CRM capture
+        }
+
         const durationMs = Date.now() - started;
         logReplyAudit({
           status: 'sent',
@@ -1035,6 +1066,21 @@ export async function replyToAllPendingMetaMessages({
       sent += 1;
       if (metaOut.usedFastPath) fastPathCount += 1;
       tokensSaved += metaOut.tokensSaved || 0;
+
+      // Capture customer enquiry + phone into CRM leads & follow-ups
+      try {
+        await captureSocialEnquiryLead({
+          clientName: event.senderName || event.senderId || '',
+          platform: event.platform,
+          channel: event.channel,
+          text: event.text,
+          eventId: event.eventId,
+          autoSendWhatsApp: true,
+          fetchFn: deps.fetchFn || fetch,
+        });
+      } catch {
+        // non-blocking CRM capture
+      }
 
       const durationMs = Date.now() - started;
       logReplyAudit({

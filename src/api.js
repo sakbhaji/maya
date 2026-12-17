@@ -37,6 +37,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  syncSocialLeads: (body = {}) =>
+    request('/api/dashboard/sync-social-leads', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   getCommandCentreExportUrl: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return `/api/dashboard/export${qs ? `?${qs}` : ''}`;

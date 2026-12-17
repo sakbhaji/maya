@@ -1,0 +1,796 @@
+import { config, isWhatsAppConfigured } from '../config.js';
+import { supabase } from '../supabaseClient.js';
+
+const GRAPH_TIMEOUT_MS = 9000;
+
+// Own agency numbers that must NEVER be captured as customer phone numbers
+const AGENCY_OWN_DIGITS = new Set(
+  [
+    '4168274163',
+    '7802632221',
+    '5873062221',
+    String(config.customerWhatsAppNumber || '').replace(/\D/g, '').slice(-10),
+  ].filter((d) => d.length === 10)
+);
+
+// Canadian & major North American area codes for 10-digit normalization (+1 vs +91)
+const NANP_AREA_CODES = new Set([
+  // Ontario
+  '416', '647', '437', '905', '289', '365', '519', '226', '548', '613', '343', '705', '249', '807', '683',
+  // British Columbia
+  '604', '778', '236', '672', '250',
+  // Alberta
+  '403', '587', '825', '780', '368',
+  // Manitoba & Saskatchewan
+  '204', '431', '306', '639',
+  // Quebec
+  '514', '438', '450', '579', '418', '581', '819', '873', '354', '367',
+  // Atlantic & Territories
+  '902', '782', '506', '709', '867',
+  // Common US gateways
+  '212', '312', '408', '415', '650', '201', '732', '609', '215', '313', '248', '469', '214', '713', '281', '206', '425',
+]);
+
+const MONTHS_RE =
+  /\b(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b/i;
+
+const KNOWN_CITIES = [
+  'Toronto', 'YYZ', 'Calgary', 'YYC', 'Vancouver', 'YVR', 'Edmonton', 'YEG',
+  'Montreal', 'YUL', 'Winnipeg', 'Ottawa', 'Brampton', 'Surrey', 'Mississauga',
+  'Delhi', 'DEL', 'New Delhi', 'Mumbai', 'BOM', 'Amritsar', 'ATQ', 'Chandigarh',
+  'Ahmedabad', 'AMD', 'Hyderabad', 'Bangalore', 'Bengaluru', 'Chennai', 'Kolkata',
+  'Jalandhar', 'Ludhiana', 'Dalhousie', 'Goa', 'Jaipur', 'Kochi', 'India', 'Canada',
+  'Dubai', 'Istanbul', 'Baghdad', 'Cairo', 'London', 'Doha', 'Abu Dhabi',
+];
+
+function isSelfActorLocal(actorId, username = '') {
+  const idStr = String(actorId || '').trim();
+  const userLower = String(username || '').trim().toLowerCase();
+  const ownIds = new Set(
+    [config.metaFacebookPageId, config.metaInstagramAccountId, config.metaSystemUserId]
+      .map((x) => String(x || '').trim())
+      .filter(Boolean)
+  );
+  if (idStr && ownIds.has(idStr)) return true;
+  if (userLower && config.metaInstagramUsername && userLower === config.metaInstagramUsername.toLowerCase()) {
+    return true;
+  }
+  if (userLower.includes('guruji international travel') || userLower === 'guruji travel') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Extract and normalize the first valid customer phone/WhatsApp number from text.
+ * Supports Indian (+91) and Canadian/US (+1) formats, ignoring agency numbers.
+ */
+export function extractPhoneNumber(text) {
+  const raw = String(text || '');
+  if (!raw) return null;
+
+  const matches = raw.match(/(?:\+?\d[\d\s\-().]{8,16}\d)/g);
+  if (!matches) return null;
+
+  const lower = raw.toLowerCase();
+
+  for (const m of matches) {
+    let digits = m.replace(/\D/g, '');
+    if (digits.startsWith('00')) digits = digits.slice(2);
+    if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+
+    if (digits.length < 10 || digits.length > 13) continue;
+    const local10 = digits.slice(-10);
+
+    // Ignore agency's own phone numbers or repeating junk like 0000000000
+    if (AGENCY_OWN_DIGITS.has(local10)) continue;
+    if (/^(\d)\1{9}$/.test(local10)) continue;
+
+    let formatted = '';
+    let fullDigits = '';
+    let country = 'CA';
+
+    if (digits.length === 11 && digits.startsWith('1')) {
+      fullDigits = digits;
+      formatted = `+${digits}`;
+      country = 'CA';
+    } else if (digits.length === 12 && digits.startsWith('91')) {
+      fullDigits = digits;
+      formatted = `+${digits}`;
+      country = 'IN';
+    } else if (digits.length === 10) {
+      const area = digits.slice(0, 3);
+      const explicitIndia = /\b(india|\+91|ind)\b/i.test(lower);
+      if (NANP_AREA_CODES.has(area) && !explicitIndia) {
+        fullDigits = `1${digits}`;
+        formatted = `+1${digits}`;
+        country = 'CA';
+      } else if (/^[6-9]\d{9}$/.test(digits)) {
+        fullDigits = `91${digits}`;
+        formatted = `+91${digits}`;
+        country = 'IN';
+      } else {
+        fullDigits = `1${digits}`;
+        formatted = `+1${digits}`;
+        country = 'CA';
+      }
+    } else {
+      fullDigits = digits;
+      formatted = `+${digits}`;
+      country = digits.startsWith('91') ? 'IN' : 'INTL';
+    }
+
+    return { formatted, digits: fullDigits, local10, country };
+  }
+
+  return null;
+}
+
+/**
+ * Deterministically extract travel intent, route/destination, and month (0 AI tokens).
+ */
+export function extractTravelDetails(text) {
+  const raw = String(text || '').trim();
+  const lower = raw.toLowerCase();
+
+  let serviceInterest = 'Flight';
+  if (/\b(visa|visitor\s*visa|super\s*visa|pr|permit|immigration)\b/i.test(lower)) {
+    serviceInterest = 'Visa';
+  } else if (/\b(package|tour|holiday|vacation|honeymoon|itinerary|cruise)\b/i.test(lower)) {
+    serviceInterest = 'Holiday Package';
+  } else if (/\b(hotel|resort|stay|accommodation)\b/i.test(lower)) {
+    serviceInterest = 'Hotel';
+  }
+
+  // Try explicit "CityA to CityB" pattern first
+  let route = '';
+  const routeMatch = raw.match(
+    /\b([A-Za-z]{3,16}(?:\s+[A-Za-z]{3,12})?)\s+(?:to|->|–|-)\s+([A-Za-z]{3,16}(?:\s+[A-Za-z]{3,12})?)\b/i
+  );
+  if (routeMatch) {
+    const left = routeMatch[1].trim();
+    const right = routeMatch[2].trim();
+    const hasKnownCity = KNOWN_CITIES.some(
+      (c) => left.toLowerCase().includes(c.toLowerCase()) || right.toLowerCase().includes(c.toLowerCase())
+    );
+    if (hasKnownCity) {
+      route = `${left} to ${right}`.slice(0, 80);
+    }
+  }
+
+  if (!route) {
+    const foundCities = [];
+    for (const city of KNOWN_CITIES) {
+      const re = new RegExp(`\\b${city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      if (re.test(raw)) {
+        if (!foundCities.some((c) => c.toLowerCase() === city.toLowerCase())) {
+          foundCities.push(city);
+        }
+      }
+      if (foundCities.length >= 2) break;
+    }
+    if (foundCities.length >= 2) {
+      route = `${foundCities[0]} to ${foundCities[1]}`;
+    } else if (foundCities.length === 1) {
+      route = foundCities[0];
+    }
+  }
+
+  const monthMatch = raw.match(MONTHS_RE);
+  const travelMonth = monthMatch ? monthMatch[1].slice(0, 1).toUpperCase() + monthMatch[1].slice(1).toLowerCase() : '';
+
+  return {
+    serviceInterest,
+    route,
+    travelMonth,
+  };
+}
+
+export function buildWhatsAppHelloMessage({ clientName = '', route = '', serviceInterest = 'Flight' } = {}) {
+  const firstName = String(clientName || '').trim().split(/\s+/)[0] || 'there';
+  const topicPart = route
+    ? ` regarding ${route}`
+    : serviceInterest && serviceInterest !== 'Flight'
+    ? ` regarding ${serviceInterest}`
+    : ' regarding your travel enquiry';
+  return `Hello ${firstName}! 😊 Thank you for contacting Guruji Travel${topicPart}. Please share your travel dates and passenger count, and our team will share the best available fares with you right away! ✈️`;
+}
+
+export function buildWhatsAppClickLink(phoneDigits, message) {
+  const digits = String(phoneDigits || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return `https://wa.me/${digits}?text=${encodeURIComponent(String(message || ''))}`;
+}
+
+async function fetchWithTimeout(fetchFn, url, options, timeoutMs = GRAPH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchFn(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getGraphJson(endpointPath, accessToken, fetchFn = fetch) {
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${endpointPath.replace(/^\/+/, '')}`;
+  const res = await fetchWithTimeout(
+    fetchFn,
+    url,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+      },
+    },
+    GRAPH_TIMEOUT_MS
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Graph API HTTP ${res.status}`);
+  }
+  return data;
+}
+
+/**
+ * Send a warm Hello/Hi message on WhatsApp via Meta Cloud API when connected,
+ * or return a 1-click wa.me greeting link when WhatsApp Cloud API is not yet linked.
+ */
+export async function sendWhatsAppHello({
+  clientName = '',
+  phone = '',
+  route = '',
+  serviceInterest = 'Flight',
+  fetchFn = fetch,
+} = {}) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits || digits.length < 10) {
+    return { sent: false, status: 'no_phone', waUrl: '', message: '' };
+  }
+
+  const message = buildWhatsAppHelloMessage({ clientName, route, serviceInterest });
+  const waUrl = buildWhatsAppClickLink(digits, message);
+
+  // Deduplicate: check if we already sent an outbound WhatsApp message to this number
+  if (supabase) {
+    try {
+      const local10 = digits.slice(-10);
+      const { data: existingMsgs } = await supabase
+        .from('whatsapp_messages')
+        .select('id')
+        .eq('direction', 'outbound')
+        .ilike('phone', `%${local10}`)
+        .limit(1);
+      if (existingMsgs && existingMsgs.length > 0) {
+        return {
+          sent: false,
+          status: 'already_greeted',
+          waUrl,
+          message,
+        };
+      }
+    } catch {
+      // ignore if whatsapp_messages schema differs
+    }
+  }
+
+  if (!isWhatsAppConfigured) {
+    return {
+      sent: false,
+      status: 'ready_link',
+      reason: 'WhatsApp Cloud API pending Coexistence setup — 1-click greeting link ready',
+      waUrl,
+      message,
+    };
+  }
+
+  try {
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+    const res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.whatsappToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: digits,
+          type: 'text',
+          text: { body: message.slice(0, 4000) },
+        }),
+      },
+      GRAPH_TIMEOUT_MS
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        sent: false,
+        status: 'api_error',
+        reason: data?.error?.message || `WhatsApp HTTP ${res.status}`,
+        waUrl,
+        message,
+      };
+    }
+
+    const messageId = data?.messages?.[0]?.id || null;
+
+    if (supabase) {
+      try {
+        await supabase.from('whatsapp_messages').insert({
+          phone: `+${digits}`,
+          client_name: clientName || null,
+          direction: 'outbound',
+          body: message,
+          replied_by_maya: true,
+          created_at: new Date().toISOString(),
+        });
+      } catch {
+        // non-blocking
+      }
+    }
+
+    return { sent: true, status: 'sent', messageId, waUrl, message };
+  } catch (err) {
+    return {
+      sent: false,
+      status: 'api_error',
+      reason: err.message,
+      waUrl,
+      message,
+    };
+  }
+}
+
+/**
+ * Upsert a Facebook/Instagram customer enquiry into Supabase `leads`,
+ * schedule a deduplicated follow-up in `follow_ups`,
+ * and send/prepare a WhatsApp Hello greeting if a phone number was provided.
+ */
+export async function captureSocialEnquiryLead({
+  clientName = '',
+  platform = 'facebook',
+  channel = 'fb_dm',
+  text = '',
+  eventId = '',
+  createdAt = '',
+  autoSendWhatsApp = true,
+  fetchFn = fetch,
+} = {}) {
+  const cleanName = String(clientName || '').trim();
+  const cleanText = String(text || '').trim();
+
+  if (!supabase) {
+    return { saved: false, reason: 'Supabase not configured' };
+  }
+  if (!cleanName && !cleanText) {
+    return { saved: false, reason: 'Empty enquiry' };
+  }
+  if (isSelfActorLocal('', cleanName)) {
+    return { saved: false, reason: 'Self actor ignored' };
+  }
+
+  const phoneInfo = extractPhoneNumber(cleanText);
+  const details = extractTravelDetails(cleanText);
+  const source = String(platform).toLowerCase().includes('insta') ? 'Instagram' : 'Facebook';
+  const displayName = cleanName || (phoneInfo ? `Social Lead (${phoneInfo.formatted})` : 'Social Enquiry');
+  const snippet = cleanText.replace(/\s+/g, ' ').slice(0, 260);
+  const noteLine = `[${channel}] ${snippet}`;
+
+  let existingLead = null;
+
+  // 1. Deduplicate by phone (last 10 digits) first
+  if (phoneInfo?.local10) {
+    try {
+      const { data } = await supabase
+        .from('leads')
+        .select('*')
+        .ilike('phone', `%${phoneInfo.local10}`)
+        .limit(1);
+      if (data && data.length > 0) existingLead = data[0];
+    } catch {
+      // continue
+    }
+  }
+
+  // 2. Otherwise deduplicate by client_name + source
+  if (!existingLead && cleanName) {
+    try {
+      const { data } = await supabase
+        .from('leads')
+        .select('*')
+        .ilike('client_name', cleanName)
+        .eq('source', source)
+        .limit(1);
+      if (data && data.length > 0) existingLead = data[0];
+    } catch {
+      // continue
+    }
+  }
+
+  let lead = null;
+  let action = 'unchanged';
+
+  if (existingLead) {
+    const updates = {};
+    if (phoneInfo && !existingLead.phone) {
+      updates.phone = phoneInfo.formatted;
+    }
+    if (details.route && !existingLead.route_or_destination) {
+      updates.route_or_destination = details.route;
+    }
+    if (details.travelMonth && !existingLead.travel_month) {
+      updates.travel_month = details.travelMonth;
+    }
+    if (phoneInfo && existingLead.temperature !== 'Hot') {
+      updates.temperature = 'Hot';
+    }
+    const existingNotes = String(existingLead.notes || '');
+    if (snippet && !existingNotes.includes(snippet.slice(0, 60))) {
+      updates.notes = existingNotes ? `${existingNotes}\n${noteLine}` : noteLine;
+    }
+
+    if (Object.keys(updates).length > 0) {
+      try {
+        const { data } = await supabase
+          .from('leads')
+          .update(updates)
+          .eq('id', existingLead.id)
+          .select('*')
+          .single();
+        lead = data || { ...existingLead, ...updates };
+        action = 'updated';
+      } catch {
+        lead = existingLead;
+      }
+    } else {
+      lead = existingLead;
+    }
+  } else {
+    try {
+      const payload = {
+        client_name: displayName,
+        phone: phoneInfo ? phoneInfo.formatted : null,
+        email: null,
+        source,
+        service_interest: details.serviceInterest || 'Flight',
+        route_or_destination: details.route || null,
+        travel_month: details.travelMonth || null,
+        budget_cad: null,
+        temperature: phoneInfo || details.route ? 'Hot' : 'Warm',
+        status: 'New',
+        notes: noteLine,
+      };
+      const { data, error } = await supabase.from('leads').insert(payload).select('*').single();
+      if (error) throw error;
+      lead = data;
+      action = 'created';
+    } catch (err) {
+      return { saved: false, reason: err.message };
+    }
+  }
+
+  const effectivePhone = lead?.phone || phoneInfo?.formatted || '';
+  const effectiveRoute = lead?.route_or_destination || details.route || '';
+
+  // 3. Auto WhatsApp Hello if customer provided a WhatsApp/phone number
+  let whatsappResult = null;
+  if (effectivePhone && autoSendWhatsApp) {
+    whatsappResult = await sendWhatsAppHello({
+      clientName: displayName,
+      phone: effectivePhone,
+      route: effectiveRoute,
+      serviceInterest: lead?.service_interest || details.serviceInterest,
+      fetchFn,
+    });
+  }
+
+  // 4. Create deduplicated Pending Follow-up in `follow_ups`
+  let followUpCreated = false;
+  if (lead?.id) {
+    try {
+      const { data: existingFu } = await supabase
+        .from('follow_ups')
+        .select('id, status')
+        .eq('lead_id', lead.id)
+        .in('status', ['Pending', 'Sent'])
+        .limit(1);
+
+      if (!existingFu || existingFu.length === 0) {
+        const helloText =
+          whatsappResult?.message ||
+          buildWhatsAppHelloMessage({
+            clientName: displayName,
+            route: effectiveRoute,
+            serviceInterest: lead?.service_interest || details.serviceInterest,
+          });
+        const waLinkNote =
+          whatsappResult?.waUrl && !whatsappResult?.sent
+            ? `\nWhatsApp 1-click: ${whatsappResult.waUrl}`
+            : whatsappResult?.sent
+            ? `\n(WhatsApp Hello already sent — follow up if no reply)`
+            : '';
+
+        const scheduledFor = new Date(
+          Date.now() + (effectivePhone ? 2 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000)
+        ).toISOString();
+
+        const { error: fuErr } = await supabase.from('follow_ups').insert({
+          client_name: displayName,
+          phone: effectivePhone || null,
+          channel: effectivePhone ? 'WhatsApp' : 'Call',
+          scheduled_for: scheduledFor,
+          message_draft: `${helloText}${waLinkNote}`,
+          lead_id: lead.id,
+          status: 'Pending',
+        });
+        if (!fuErr) followUpCreated = true;
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+
+  return {
+    saved: true,
+    action,
+    leadId: lead?.id || null,
+    clientName: displayName,
+    source,
+    channel,
+    phone: effectivePhone || null,
+    route: effectiveRoute || null,
+    followUpCreated,
+    whatsapp: whatsappResult,
+    eventId: eventId || null,
+    createdAt: createdAt || null,
+  };
+}
+
+/**
+ * Full CRM Sync: scans Facebook Messenger threads, Instagram DM threads,
+ * Facebook organic + Ad dark post comments, and Instagram comments.
+ * Captures every customer enquiry + phone number into `leads`, schedules `follow_ups`,
+ * and sends/prepares WhatsApp Hello messages for everyone who shared a phone number.
+ */
+export async function syncSocialLeadsToCrm(
+  { maxThreads = 35, sendWhatsApp = true } = {},
+  deps = {}
+) {
+  const fetchFn = deps.fetchFn || fetch;
+  const limit = Math.max(5, Math.min(50, Number(maxThreads) || 35));
+
+  const pageToken = config.metaPageAccessToken;
+  const igToken = config.instagramAccessToken || pageToken;
+  const adToken = config.metaSystemUserToken || pageToken;
+  const pageId = String(config.metaFacebookPageId || '').trim();
+  const igAccountId = String(config.metaInstagramAccountId || '').trim();
+  const adAccountId = String(config.metaAdAccountId || '').trim();
+
+  const candidates = [];
+  const errors = [];
+
+  // 1. Facebook Messenger conversations (scans last 20 messages per thread to catch shared phone numbers)
+  if (pageToken && pageId) {
+    try {
+      const convs = await getGraphJson(
+        `${encodeURIComponent(pageId)}/conversations?platform=messenger&fields=id,updated_time,participants,messages.limit(20){id,from,message,created_time}&limit=${limit}`,
+        pageToken,
+        fetchFn
+      );
+      for (const conv of convs.data || []) {
+        const msgs = (conv.messages?.data || []).filter(
+          (m) => m.message && !isSelfActorLocal(m.from?.id, m.from?.name || '')
+        );
+        if (msgs.length === 0) continue;
+        const customer = msgs[0].from || (conv.participants?.data || []).find((p) => !isSelfActorLocal(p.id, p.name));
+        const combinedText = msgs
+          .slice()
+          .reverse()
+          .map((m) => String(m.message || '').trim())
+          .filter(Boolean)
+          .join(' | ');
+        candidates.push({
+          clientName: customer?.name || '',
+          platform: 'facebook',
+          channel: 'fb_dm',
+          text: combinedText,
+          eventId: msgs[0].id || conv.id,
+          createdAt: msgs[0].created_time || conv.updated_time || '',
+        });
+      }
+    } catch (err) {
+      errors.push(`fb_dm: ${err.message}`);
+    }
+  }
+
+  // 2. Instagram DM conversations (scans last 20 messages per thread)
+  if (igToken && (pageId || igAccountId)) {
+    try {
+      let convs = null;
+      try {
+        convs = await getGraphJson(
+          `${encodeURIComponent(pageId || igAccountId)}/conversations?platform=instagram&fields=id,updated_time,participants,messages.limit(20){id,from,message,created_time}&limit=${limit}`,
+          pageToken || igToken,
+          fetchFn
+        );
+      } catch {
+        convs = await getGraphJson(
+          `${encodeURIComponent(igAccountId)}/conversations?platform=instagram&fields=id,updated_time,participants,messages.limit(20){id,from,message,created_time}&limit=${limit}`,
+          igToken,
+          fetchFn
+        );
+      }
+      for (const conv of convs?.data || []) {
+        const msgs = (conv.messages?.data || []).filter(
+          (m) => m.message && !isSelfActorLocal(m.from?.id, m.from?.username || m.from?.name || '')
+        );
+        if (msgs.length === 0) continue;
+        const customer = msgs[0].from || {};
+        const combinedText = msgs
+          .slice()
+          .reverse()
+          .map((m) => String(m.message || '').trim())
+          .filter(Boolean)
+          .join(' | ');
+        candidates.push({
+          clientName: customer.username || customer.name || '',
+          platform: 'instagram',
+          channel: 'ig_dm',
+          text: combinedText,
+          eventId: msgs[0].id || conv.id,
+          createdAt: msgs[0].created_time || conv.updated_time || '',
+        });
+      }
+    } catch (err) {
+      errors.push(`ig_dm: ${err.message}`);
+    }
+  }
+
+  // 3. Facebook Organic + Active Ad Dark Post Comments
+  if (pageToken && pageId) {
+    const seenComments = new Set();
+    const pushFbComment = (c, isAd) => {
+      const cid = String(c.id || '').trim();
+      const text = String(c.message || '').trim();
+      if (!cid || !text || seenComments.has(cid)) return;
+      seenComments.add(cid);
+      if (isSelfActorLocal(c.from?.id, c.from?.name || '')) return;
+      candidates.push({
+        clientName: c.from?.name || '',
+        platform: 'facebook',
+        channel: isAd ? 'fb_ad_comment' : 'fb_comment',
+        text,
+        eventId: cid,
+        createdAt: c.created_time || '',
+      });
+    };
+
+    try {
+      const posts = await getGraphJson(
+        `${encodeURIComponent(pageId)}/posts?fields=id,comments.limit(50){id,from,message,created_time}&limit=15`,
+        pageToken,
+        fetchFn
+      );
+      for (const post of posts.data || []) {
+        for (const c of post.comments?.data || []) pushFbComment(c, false);
+      }
+    } catch (err) {
+      errors.push(`fb_comment: ${err.message}`);
+    }
+
+    if (adToken && adAccountId) {
+      try {
+        const adsRes = await getGraphJson(
+          `${encodeURIComponent(adAccountId)}/ads?fields=id,creative{effective_object_story_id}&limit=25`,
+          adToken,
+          fetchFn
+        );
+        const storyIds = Array.from(
+          new Set(
+            (adsRes.data || [])
+              .map((a) => String(a.creative?.effective_object_story_id || '').trim())
+              .filter(Boolean)
+          )
+        );
+        for (const storyId of storyIds) {
+          try {
+            const cmtsRes = await getGraphJson(
+              `${encodeURIComponent(storyId)}/comments?fields=id,from,message,created_time&order=reverse_chronological&limit=50`,
+              pageToken,
+              fetchFn
+            );
+            for (const c of cmtsRes.data || []) pushFbComment(c, true);
+          } catch (storyErr) {
+            errors.push(`fb_ad_comment(${storyId}): ${storyErr.message}`);
+          }
+        }
+      } catch (adErr) {
+        errors.push(`fb_ad_stories: ${adErr.message}`);
+      }
+    }
+  }
+
+  // 4. Instagram Media Comments
+  if (igToken && igAccountId) {
+    try {
+      const media = await getGraphJson(
+        `${encodeURIComponent(igAccountId)}/media?fields=id,comments.limit(50){id,username,text,timestamp}&limit=15`,
+        igToken,
+        fetchFn
+      );
+      for (const m of media.data || []) {
+        for (const c of m.comments?.data || []) {
+          const cid = String(c.id || '').trim();
+          const username = String(c.username || '').trim();
+          const text = String(c.text || '').trim();
+          if (!cid || !text || isSelfActorLocal('', username)) continue;
+          candidates.push({
+            clientName: username,
+            platform: 'instagram',
+            channel: 'ig_comment',
+            text,
+            eventId: cid,
+            createdAt: c.timestamp || '',
+          });
+        }
+      }
+    } catch (err) {
+      errors.push(`ig_comment: ${err.message}`);
+    }
+  }
+
+  // Process every candidate into CRM
+  let leadsCreated = 0;
+  let leadsUpdated = 0;
+  let phonesFound = 0;
+  let followUpsCreated = 0;
+  let whatsappSent = 0;
+  const whatsappReadyLinks = [];
+  const seenPhoneLinks = new Set();
+
+  for (const item of candidates) {
+    const res = await captureSocialEnquiryLead({
+      ...item,
+      autoSendWhatsApp: sendWhatsApp,
+      fetchFn,
+    });
+    if (!res.saved) continue;
+    if (res.action === 'created') leadsCreated += 1;
+    if (res.action === 'updated') leadsUpdated += 1;
+    if (res.followUpCreated) followUpsCreated += 1;
+    if (res.phone) {
+      phonesFound += 1;
+      if (res.whatsapp?.sent) {
+        whatsappSent += 1;
+      } else if (res.whatsapp?.waUrl && !seenPhoneLinks.has(res.phone)) {
+        seenPhoneLinks.add(res.phone);
+        whatsappReadyLinks.push({
+          clientName: res.clientName,
+          phone: res.phone,
+          route: res.route || '',
+          source: res.source,
+          waUrl: res.whatsapp.waUrl,
+          status: res.whatsapp.status,
+        });
+      }
+    }
+  }
+
+  return {
+    scanned: candidates.length,
+    leadsCreated,
+    leadsUpdated,
+    phonesFound,
+    followUpsCreated,
+    whatsappConfigured: isWhatsAppConfigured,
+    whatsappSent,
+    whatsappReadyLinks,
+    errors,
+  };
+}

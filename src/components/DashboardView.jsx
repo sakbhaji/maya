@@ -185,6 +185,8 @@ export function DashboardView({ onAskAI, onNavigate }) {
   const [syncingSheets, setSyncingSheets] = useState(false);
   const [runningTriggerTest, setRunningTriggerTest] = useState(false);
   const [replyingSocial, setReplyingSocial] = useState(false);
+  const [syncingLeads, setSyncingLeads] = useState(false);
+  const [whatsappLinks, setWhatsappLinks] = useState([]);
 
   const loadData = useCallback(
     async (silent = false, forceLive = false) => {
@@ -330,6 +332,29 @@ export function DashboardView({ onAskAI, onNavigate }) {
       setSyncNotice({ type: 'error', text: err.message });
     } finally {
       setReplyingSocial(false);
+    }
+  };
+
+  const handleSyncSocialLeads = async () => {
+    setSyncingLeads(true);
+    setSyncNotice(null);
+    setWhatsappLinks([]);
+    try {
+      const res = await api.syncSocialLeads({ maxThreads: 35, sendWhatsApp: true });
+      const links = Array.isArray(res.whatsappReadyLinks) ? res.whatsappReadyLinks : [];
+      setWhatsappLinks(links);
+      const waPart = res.whatsappConfigured
+        ? `${res.whatsappSent || 0} WhatsApp Hello sent`
+        : `${links.length} 1-click WhatsApp Hello link(s) ready below`;
+      setSyncNotice({
+        type: 'success',
+        text: `CRM Sync complete: scanned ${res.scanned || 0} FB/IG enquiries → ${res.leadsCreated || 0} new leads, ${res.leadsUpdated || 0} updated, ${res.followUpsCreated || 0} follow-ups added, ${res.phonesFound || 0} phone numbers found (${waPart}).`,
+      });
+      setTimeout(() => loadData(true, true), 1200);
+    } catch (err) {
+      setSyncNotice({ type: 'error', text: err.message });
+    } finally {
+      setSyncingLeads(false);
     }
   };
 
@@ -481,7 +506,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
 
           {syncNotice && (
             <div
-              className={`rounded-xl px-3.5 py-2 text-xs border flex items-center justify-between ${
+              className={`rounded-xl px-3.5 py-2 text-xs border space-y-2 ${
                 syncNotice.type === 'success'
                   ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
                   : syncNotice.type === 'pending'
@@ -489,10 +514,34 @@ export function DashboardView({ onAskAI, onNavigate }) {
                   : 'bg-red-500/10 border-red-500/30 text-red-300'
               }`}
             >
-              <span>{syncNotice.text}</span>
-              <button onClick={() => setSyncNotice(null)} className="text-[11px] underline ml-3 cursor-pointer">
-                Dismiss
-              </button>
+              <div className="flex items-center justify-between">
+                <span>{syncNotice.text}</span>
+                <button
+                  onClick={() => {
+                    setSyncNotice(null);
+                    setWhatsappLinks([]);
+                  }}
+                  className="text-[11px] underline ml-3 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+              {whatsappLinks.length > 0 && (
+                <div className="pt-2 border-t border-white/10 flex flex-wrap gap-2">
+                  {whatsappLinks.map((item) => (
+                    <a
+                      key={item.phone}
+                      href={item.waUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-100 text-[11px] font-medium transition"
+                    >
+                      WhatsApp Hello → {item.clientName} ({item.phone})
+                      <ArrowUpRight className="w-3 h-3" />
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -952,6 +1001,15 @@ export function DashboardView({ onAskAI, onNavigate }) {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={handleSyncSocialLeads}
+                disabled={syncingLeads}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-200 text-xs font-medium transition cursor-pointer disabled:opacity-50"
+                title="Capture all FB/IG DMs, Ad comments & phone numbers into CRM Leads, create Follow-ups & send/prepare WhatsApp Hello"
+              >
+                <Users className={`w-3.5 h-3.5 ${syncingLeads ? 'animate-spin' : ''}`} />
+                {syncingLeads ? 'Syncing Leads...' : 'Sync Leads & Follow-ups (FB/IG)'}
+              </button>
               <button
                 onClick={handleReplyAllPendingSocial}
                 disabled={replyingSocial}
