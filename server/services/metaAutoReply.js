@@ -776,8 +776,34 @@ export async function replyToAllPendingMetaMessages({
   let skippedOutside24h = 0;
   const skippedOutside24hByChannel = { fb_dm: 0, ig_dm: 0 };
 
-  // 1. Facebook Comments
+  // 1. Facebook Organic & Ad Post Comments (includes dark/promoted ad posts via effective_object_story_id)
   if (activeChannels.has('fb_comment') && pageToken && pageId) {
+    const seenFbCommentIds = new Set();
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    const collectFbComment = (c, postId, isAd = false) => {
+      const commentId = String(c.id || '').trim();
+      if (!commentId || seenFbCommentIds.has(commentId)) return;
+      seenFbCommentIds.add(commentId);
+      const authorId = String(c.from?.id || '').trim();
+      const text = String(c.message || '').trim();
+      if (!text || isSelfActor(authorId, c.from?.name || '')) return;
+      const cTs = c.created_time ? new Date(c.created_time).getTime() : 0;
+      if (isAd && cTs && nowMs - cTs > THIRTY_DAYS_MS) return;
+      const hasPageReply = (c.comments?.data || []).some((r) => isSelfActor(r.from?.id, r.from?.name || ''));
+      if (hasPageReply || alreadyRepliedIds.has(commentId)) return;
+      pendingEvents.push({
+        platform: 'facebook',
+        channel: isAd ? 'fb_ad_comment' : 'fb_comment',
+        eventId: commentId,
+        dedupKey: `page:comment:${commentId}`,
+        commentId,
+        postId,
+        senderId: authorId,
+        senderName: c.from?.name || '',
+        text,
+      });
+    };
+
     try {
       const posts = await getGraphJson(
         `${encodeURIComponent(pageId)}/posts?fields=id,created_time,comments.limit(50){id,from,message,created_time,comments.limit(10){id,from,created_time}}&limit=15`,
@@ -786,27 +812,47 @@ export async function replyToAllPendingMetaMessages({
       );
       for (const post of posts.data || []) {
         for (const c of post.comments?.data || []) {
-          const commentId = String(c.id || '').trim();
-          const authorId = String(c.from?.id || '').trim();
-          const text = String(c.message || '').trim();
-          if (!commentId || !text || isSelfActor(authorId, c.from?.name || '')) continue;
-          const hasPageReply = (c.comments?.data || []).some((r) => isSelfActor(r.from?.id, r.from?.name || ''));
-          if (hasPageReply || alreadyRepliedIds.has(commentId)) continue;
-          pendingEvents.push({
-            platform: 'facebook',
-            channel: 'fb_comment',
-            eventId: commentId,
-            dedupKey: `page:comment:${commentId}`,
-            commentId,
-            postId: post.id,
-            senderId: authorId,
-            senderName: c.from?.name || '',
-            text,
-          });
+          collectFbComment(c, post.id, false);
         }
       }
     } catch (err) {
       errors.push(`fb_comment: ${err.message}`);
+    }
+
+    // Also fetch comments on active Facebook Ad posts (dark posts not listed in /posts)
+    const adToken = config.metaSystemUserToken || pageToken;
+    const adAccountId = String(config.metaAdAccountId || '').trim();
+    if (adToken && adAccountId) {
+      try {
+        const adsRes = await getGraphJson(
+          `${encodeURIComponent(adAccountId)}/ads?fields=id,creative{effective_object_story_id}&limit=25`,
+          adToken,
+          fetchFn
+        );
+        const storyIds = Array.from(
+          new Set(
+            (adsRes.data || [])
+              .map((a) => String(a.creative?.effective_object_story_id || '').trim())
+              .filter(Boolean)
+          )
+        );
+        for (const storyId of storyIds) {
+          try {
+            const cmtsRes = await getGraphJson(
+              `${encodeURIComponent(storyId)}/comments?fields=id,from,message,created_time,comments.limit(10){id,from,created_time}&order=reverse_chronological&limit=50`,
+              pageToken,
+              fetchFn
+            );
+            for (const c of cmtsRes.data || []) {
+              collectFbComment(c, storyId, true);
+            }
+          } catch (storyErr) {
+            errors.push(`fb_ad_comment(${storyId}): ${storyErr.message}`);
+          }
+        }
+      } catch (adErr) {
+        errors.push(`fb_ad_stories: ${adErr.message}`);
+      }
     }
   }
 

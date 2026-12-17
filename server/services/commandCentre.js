@@ -510,6 +510,23 @@ export async function fetchMetaSocialCounts(dateRange) {
   const fetchFbComments = async () => {
     if (!pageToken || !pageId) return emptyChannel('META_PAGE_ACCESS_TOKEN not configured');
     try {
+      const seenIds = new Set();
+      let received = 0;
+      let replied = 0;
+      let pending = 0;
+
+      const countComment = (c) => {
+        const cid = String(c?.id || '').trim();
+        if (!cid || seenIds.has(cid)) return;
+        seenIds.add(cid);
+        if (String(c?.from?.id || '') === pageId) return;
+        if (!inWindow(c.created_time)) return;
+        received++;
+        const replies = Array.isArray(c?.comments?.data) ? c.comments.data : [];
+        if (replies.some((r) => String(r?.from?.id || '') === pageId)) replied++;
+        else pending++;
+      };
+
       const url =
         `https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/posts` +
         `?fields=id,created_time,comments.limit(50){id,from,created_time,comments.limit(10){id,from,created_time}}&limit=25`;
@@ -518,19 +535,42 @@ export async function fetchMetaSocialCounts(dateRange) {
       });
       if (!ok) return emptyChannel(data?.error?.message || `FB Comments API HTTP ${status}`);
 
-      let received = 0;
-      let replied = 0;
-      let pending = 0;
       for (const post of Array.isArray(data?.data) ? data.data : []) {
         for (const c of Array.isArray(post?.comments?.data) ? post.comments.data : []) {
-          if (String(c?.from?.id || '') === pageId) continue;
-          if (!inWindow(c.created_time)) continue;
-          received++;
-          const replies = Array.isArray(c?.comments?.data) ? c.comments.data : [];
-          if (replies.some((r) => String(r?.from?.id || '') === pageId)) replied++;
-          else pending++;
+          countComment(c);
         }
       }
+
+      // Also include comments on active Facebook Ad posts (dark posts)
+      const adToken = config.metaSystemUserToken || pageToken;
+      const adAccountId = String(config.metaAdAccountId || '').trim();
+      if (adToken && adAccountId) {
+        const adsUrl = `https://graph.facebook.com/${version}/${encodeURIComponent(adAccountId)}/ads?fields=id,creative{effective_object_story_id}&limit=25`;
+        const adsResp = await fetchJsonWithTimeout(adsUrl, { headers: { Authorization: `Bearer ${adToken}` } });
+        if (adsResp.ok) {
+          const storyIds = Array.from(
+            new Set(
+              (adsResp.data?.data || [])
+                .map((a) => String(a.creative?.effective_object_story_id || '').trim())
+                .filter(Boolean)
+            )
+          );
+          await Promise.all(
+            storyIds.map(async (sid) => {
+              const sUrl =
+                `https://graph.facebook.com/${version}/${encodeURIComponent(sid)}/comments` +
+                `?fields=id,from,created_time,comments.limit(10){id,from,created_time}&order=reverse_chronological&limit=50`;
+              const sResp = await fetchJsonWithTimeout(sUrl, { headers: { Authorization: `Bearer ${pageToken}` } });
+              if (sResp.ok) {
+                for (const c of Array.isArray(sResp.data?.data) ? sResp.data.data : []) {
+                  countComment(c);
+                }
+              }
+            })
+          );
+        }
+      }
+
       return { status: 'connected', reason: null, received, replied, pending, conversations: 0 };
     } catch (err) {
       return emptyChannel(err.message);
