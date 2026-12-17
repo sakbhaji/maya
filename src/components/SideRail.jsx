@@ -13,7 +13,7 @@ const RAIL_ITEMS = [
   { id: 'dashboard', icon: BarChart3, label: 'Dashboard' },
   { id: 'chat', icon: MessageSquareText, label: 'AI Chat' },
   { id: 'bookings', icon: Plane, label: 'Bookings' },
-  { id: 'leads', icon: Users, label: 'FB & WA Leads' },
+  { id: 'leads', icon: Users, label: 'Client CRM' },
   { id: 'followups', icon: CalendarClock, label: 'Follow-ups' },
   { id: 'help', icon: Settings, label: 'Setup & Deploy' },
 ];

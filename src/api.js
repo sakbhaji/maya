@@ -68,6 +68,18 @@ export const api = {
     const qs = new URLSearchParams(params).toString();
     return request(`/api/leads${qs ? `?${qs}` : ''}`);
   },
+  getCrmStats: () => request('/api/leads/stats'),
+  getLeadJourney: (id) => request(`/api/leads/${encodeURIComponent(id)}/journey`),
+  addLeadJourneyNote: (id, body) =>
+    request(`/api/leads/${encodeURIComponent(id)}/journey-note`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  convertLeadToBooking: (id, body = {}) =>
+    request(`/api/leads/${encodeURIComponent(id)}/convert`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   createLead: (body) => request('/api/leads', { method: 'POST', body: JSON.stringify(body) }),
   updateLead: (id, body) => request(`/api/leads/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteLead: (id) => request(`/api/leads/${id}`, { method: 'DELETE' }),

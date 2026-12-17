@@ -5,7 +5,7 @@ const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'chat', label: 'AI Chat' },
   { id: 'bookings', label: 'Bookings' },
-  { id: 'leads', label: 'Leads' },
+  { id: 'leads', label: 'Client CRM' },
   { id: 'followups', label: 'Follow-ups' },
   { id: 'apps', label: 'Apps' },
   { id: 'help', label: 'Setup' },
