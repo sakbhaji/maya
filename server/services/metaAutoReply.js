@@ -77,6 +77,147 @@ export function enforceSingleLine(text) {
   return clean;
 }
 
+export function isDmChannel(channel) {
+  return channel === 'fb_dm' || channel === 'ig_dm';
+}
+
+// Conversational sanitizer for Messenger & Instagram DMs (allows natural short line breaks, removes markdown noise)
+export function sanitizeDmReply(text) {
+  let clean = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\t+/g, ' ')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .split('\n')
+    .map((line) => line.replace(/^\s*[-*•]\s+/, '').replace(/\s{2,}/g, ' ').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+
+  if (
+    (clean.startsWith('"') && clean.endsWith('"')) ||
+    (clean.startsWith("'") && clean.endsWith("'"))
+  ) {
+    clean = clean.slice(1, -1).trim();
+  }
+
+  if (clean.length > 620) {
+    const cut = clean.slice(0, 617);
+    const lastSpace = cut.lastIndexOf(' ');
+    clean = (lastSpace > 420 ? cut.slice(0, lastSpace) : cut).trim() + '...';
+  }
+
+  return clean;
+}
+
+const DM_HISTORY_TTL_MS = 24 * 60 * 60 * 1000;
+const DM_HISTORY_MAX_TURNS = 10;
+const dmHistoryCache = new Map();
+
+function dmThreadKey(event) {
+  return `${event.platform}:${event.senderId || event.senderName || 'unknown'}`;
+}
+
+export function parseDmHistoryFromNotes(notesText) {
+  if (!notesText) return [];
+  const lines = String(notesText)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const turns = [];
+  for (const line of lines) {
+    const m = line.match(/^\[[^\]]+\]\s*\[([^\]]+)\]\s*(.*)$/);
+    if (!m) continue;
+    const tag = String(m[1] || '').trim().toUpperCase();
+    const body = String(m[2] || '').replace(/^\[sid:[^\]]+\]\s*/i, '').trim();
+    if (!body) continue;
+    if (tag === 'FB DM' || tag === 'IG DM') {
+      turns.push({ role: 'user', content: body });
+    } else if (tag === 'MAYA FB DM' || tag === 'MAYA IG DM' || tag === 'MAYA DM') {
+      turns.push({ role: 'assistant', content: body });
+    }
+  }
+  return turns.slice(-DM_HISTORY_MAX_TURNS);
+}
+
+async function loadDmConversationHistory(event) {
+  const key = dmThreadKey(event);
+  const now = Date.now();
+  const cached = dmHistoryCache.get(key);
+  if (cached && now - cached.ts < DM_HISTORY_TTL_MS && cached.turns.length > 0) {
+    return cached.turns.slice(-DM_HISTORY_MAX_TURNS);
+  }
+
+  // Cold-start persistence: load prior DM turns from Supabase leads.notes via [sid:<senderId>]
+  if (supabase && event.senderId) {
+    try {
+      const source = event.platform === 'instagram' ? 'Instagram' : 'Facebook';
+      const { data } = await supabase
+        .from('leads')
+        .select('notes, client_name')
+        .eq('source', source)
+        .ilike('notes', `%[sid:${event.senderId}]%`)
+        .limit(1);
+      const row = data?.[0];
+      if (row) {
+        if (!event.senderName && row.client_name && !/^(Facebook User|Instagram User|Social )/i.test(row.client_name)) {
+          event.senderName = row.client_name;
+        }
+        const turns = parseDmHistoryFromNotes(row.notes);
+        if (turns.length > 0) {
+          dmHistoryCache.set(key, { ts: now, turns });
+          return turns;
+        }
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+  return [];
+}
+
+function recordDmTurnInMemory(event, userText, replyText) {
+  const key = dmThreadKey(event);
+  const existing = dmHistoryCache.get(key)?.turns || [];
+  const next = [
+    ...existing,
+    { role: 'user', content: String(userText || '').trim() },
+    { role: 'assistant', content: String(replyText || '').trim() },
+  ].slice(-DM_HISTORY_MAX_TURNS);
+  dmHistoryCache.set(key, { ts: Date.now(), turns: next });
+}
+
+async function resolveMetaSenderName(event, fetchFn = fetch) {
+  if (event.senderName || !event.senderId) return event.senderName || '';
+  const token =
+    event.platform === 'instagram'
+      ? config.instagramAccessToken || config.metaPageAccessToken
+      : config.metaPageAccessToken;
+  if (!token) return '';
+  const fields = event.platform === 'instagram' ? 'name,username' : 'first_name,last_name,name';
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(event.senderId)}?fields=${fields}`;
+  try {
+    const res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } },
+      2500
+    );
+    if (!res.ok) return '';
+    const data = await res.json().catch(() => ({}));
+    const resolved = String(
+      data.name || [data.first_name, data.last_name].filter(Boolean).join(' ') || data.username || ''
+    ).trim();
+    if (resolved) event.senderName = resolved;
+    return resolved;
+  } catch {
+    return '';
+  }
+}
+
 function hasDevanagari(text) {
   return /[\u0900-\u097F]/.test(text);
 }
@@ -240,9 +381,184 @@ async function callGeminiSingleLine(userText, contextLabel, fetchFn) {
   throw new Error(lastErr);
 }
 
+const DM_CHAT_SYSTEM_PROMPT = `You are a warm, attentive human-like travel advisor chatting live with customers on Facebook Messenger / Instagram DM for Guruji Travel (Unit 103, 9271 34 Avenue NW, Edmonton, Alberta, Canada | Phone: +1 780-263-2221 | Email: info@gurujitravel.ca). We offer flight tickets (especially Canada–India & international routes), visa services (visitor, super, tourist visas), hotel bookings, and holiday/tour packages.
+
+CONVERSATION RULES — FOLLOW EVERY SINGLE ONE:
+1. Treat this as a real, ongoing 1-on-1 chat. Sound natural, warm, and genuinely helpful—like a real travel advisor texting, NOT a robotic redirect bot.
+2. Match the customer's exact language & script seamlessly: English, Hindi (Devanagari), Hinglish, Punjabi (Gurmukhi), or Roman Punjabi. Use light, natural emojis (1–2 max).
+3. Keep replies crisp and easy to read on mobile: 1 to 3 short sentences (never long essays, never bullet-point walls, no markdown formatting like **bold**).
+4. NEVER blindly push the customer to WhatsApp on greetings or price questions! Engage them right here in DM and understand their exact travel need first.
+5. Ask only 1–2 natural follow-up questions at a time to qualify their requirement without overwhelming them:
+   - Flights: departure city & destination, approximate travel dates (one-way or round-trip), and number of travellers.
+   - Visa: destination country, visa type (visitor/super/tourist), and expected travel month.
+   - Holiday/Hotel: destination, travel dates, number of people, and preference.
+6. Read the conversation history carefully—NEVER re-ask information the customer already shared. Acknowledge what they gave you and ask only for what is still missing.
+7. Once you understand their main travel requirement, warmly ask for their name (if not known) and calling/WhatsApp number so our team (always say "our team" / "hum" / "hamari team"—NEVER mention individual staff names like Pankaj Ji) can check live fares and send the best options.
+8. If the customer shares their phone number, thank them warmly and confirm our team has noted their details and will reach out shortly with the best options.
+9. If asked about cab or taxi booking, politely inform them that we do not offer cab booking, and offer help with flights, visas, hotels, or tour packages instead.
+10. NEVER invent fake ticket prices, live seat availability, exact flight timings, or visa approval guarantees. Only share our WhatsApp (${WHATSAPP_DISPLAY}) if the customer specifically asks for it.`;
+
+async function callMetaAIDmChat(history, userText, contextLabel, senderName, fetchFn) {
+  const messages = [{ role: 'system', content: DM_CHAT_SYSTEM_PROMPT }];
+  for (const turn of history || []) {
+    if (turn?.content && (turn.role === 'user' || turn.role === 'assistant')) {
+      messages.push({ role: turn.role, content: String(turn.content) });
+    }
+  }
+  const nameHint = senderName ? ` (Customer name: ${senderName})` : '';
+  messages.push({
+    role: 'user',
+    content: `[Live DM on ${contextLabel}${nameHint}] ${userText}`,
+  });
+
+  const res = await fetchWithTimeout(
+    fetchFn,
+    `${config.metaAiBaseUrl}/chat/completions`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.metaAiApiKey}`,
+      },
+      body: JSON.stringify({
+        model: config.metaAiModel,
+        messages,
+        temperature: 0.45,
+        max_tokens: 240,
+      }),
+    },
+    AI_TIMEOUT_MS
+  );
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Meta AI DM HTTP ${res.status}: ${errText.slice(0, 160)}`);
+  }
+
+  const json = await res.json();
+  const content = json.choices?.[0]?.message?.content;
+  if (!content) throw new Error('Empty DM response from Meta AI');
+  return sanitizeDmReply(content);
+}
+
+async function callGeminiDmChat(history, userText, contextLabel, senderName, fetchFn) {
+  const model = config.geminiModel || 'gemini-3.5-flash-lite';
+  const key = encodeURIComponent(config.geminiApiKey);
+
+  const endpoints = config.geminiApiKey.startsWith('AQ.')
+    ? [
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+      ]
+    : [
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+      ];
+
+  const contents = [];
+  for (const turn of history || []) {
+    if (turn?.content && (turn.role === 'user' || turn.role === 'assistant')) {
+      contents.push({
+        role: turn.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(turn.content) }],
+      });
+    }
+  }
+  const nameHint = senderName ? ` (Customer name: ${senderName})` : '';
+  contents.push({
+    role: 'user',
+    parts: [{ text: `[Live DM on ${contextLabel}${nameHint}] ${userText}` }],
+  });
+
+  const payload = {
+    systemInstruction: { parts: [{ text: DM_CHAT_SYSTEM_PROMPT }] },
+    contents,
+    generationConfig: {
+      temperature: 0.45,
+      maxOutputTokens: 240,
+    },
+  };
+
+  let lastErr = 'Gemini DM request failed';
+  for (const url of endpoints) {
+    const res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      AI_TIMEOUT_MS
+    );
+
+    if (res.ok) {
+      const data = await res.json();
+      const text = (data.candidates?.[0]?.content?.parts || [])
+        .filter((p) => p.text)
+        .map((p) => p.text)
+        .join(' ');
+      if (text.trim()) return sanitizeDmReply(text);
+    } else {
+      const txt = await res.text().catch(() => '');
+      lastErr = `Gemini DM HTTP ${res.status}: ${txt.slice(0, 160)}`;
+    }
+  }
+
+  throw new Error(lastErr);
+}
+
+export async function generateDmChatReply(userText, contextLabel = 'facebook:fb_dm', deps = {}) {
+  const fetchFn = deps.fetchFn || fetch;
+  const trimmed = String(userText || '').trim();
+  const history = Array.isArray(deps.history) ? deps.history : [];
+  const senderName = String(deps.senderName || '').trim();
+
+  if (typeof deps.aiFn === 'function') {
+    const out = await deps.aiFn(trimmed, contextLabel, history);
+    return sanitizeDmReply(out);
+  }
+
+  // Primary: Meta AI, Fallback: Gemini
+  if (isMetaAIConfigured) {
+    try {
+      const reply = await callMetaAIDmChat(history, trimmed, contextLabel, senderName, fetchFn);
+      if (reply) return reply;
+    } catch (err) {
+      console.warn(`[Meta AutoReply DM] Meta AI unavailable (${err.message}); trying Gemini fallback`);
+    }
+  }
+
+  if (isGeminiConfigured) {
+    try {
+      const reply = await callGeminiDmChat(history, trimmed, contextLabel, senderName, fetchFn);
+      if (reply) return reply;
+    } catch (err) {
+      console.warn(`[Meta AutoReply DM] Gemini unavailable (${err.message}); using conversational fallback`);
+    }
+  }
+
+  // Warm conversational fallback (never a robotic WhatsApp redirect)
+  if (hasGurmukhi(trimmed)) {
+    return `ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ! 😊 ਗੁਰੂਜੀ ਟ੍ਰੈਵਲ ਵਿੱਚ ਤੁਹਾਡਾ ਸਵਾਗਤ ਹੈ। ਤੁਸੀਂ ਕਿਸ ਸ਼ਹਿਰ ਤੋਂ ਕਿੱਥੇ ਦੀ ਫਲਾਈਟ, ਵੀਜ਼ਾ ਜਾਂ ਟੂਰ ਪੈਕੇਜ ਬਾਰੇ ਪੁੱਛਣਾ ਚਾਹੁੰਦੇ ਹੋ?`;
+  }
+  if (hasDevanagari(trimmed)) {
+    return `नमस्ते! 😊 गुरुजी ट्रैवल में आपका स्वागत है। बताइए, आपको किस रूट की फ्लाइट, वीज़ा या टूर पैकेज की जानकारी चाहिए?`;
+  }
+  if (looksHindiOrPunjabiRoman(trimmed)) {
+    return `Namaste! 😊 Guruji Travel mein aapka swagat hai. Bataiye, aapko kis route ki flight, visa ya tour package chahiye?`;
+  }
+  return `Hello! 😊 Welcome to Guruji Travel. How can I help you today — are you looking for flight tickets, visa assistance, or a holiday package?`;
+}
+
 export async function generateMetaAutoReply(userText, contextLabel = 'social', deps = {}) {
   const fetchFn = deps.fetchFn || fetch;
   const trimmed = String(userText || '').trim();
+
+  // Full multi-turn conversational chat mode for Messenger & Instagram DMs
+  if (deps.isDm || /\b(fb_dm|ig_dm)\b/i.test(String(contextLabel || ''))) {
+    return generateDmChatReply(trimmed, contextLabel, deps);
+  }
 
   // Customer says they don't have WhatsApp — handle right in DM without pushing WhatsApp again
   if (isNoWhatsAppMessage(trimmed)) {
@@ -250,7 +566,7 @@ export async function generateMetaAutoReply(userText, contextLabel = 'social', d
     return NO_WHATSAPP_REPLY_EN;
   }
 
-  // Zero-token fast path for English, Hindi, Hinglish & Punjabi simple greetings and price enquiries
+  // Zero-token fast path for English, Hindi, Hinglish & Punjabi simple greetings and price enquiries (Comments)
   const fast = tryZeroTokenFastPath(trimmed);
   if (fast?.matched) {
     if (deps.metaOut) {
@@ -640,9 +956,24 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
       });
 
       try {
-        const replyText = enforceSingleLine(
-          await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, { ...deps, metaOut })
-        );
+        const isDm = isDmChannel(event.channel);
+        let history = [];
+        if (isDm) {
+          const [loadedHistory] = await Promise.all([
+            loadDmConversationHistory(event),
+            resolveMetaSenderName(event, deps.fetchFn || fetch),
+          ]);
+          history = loadedHistory;
+        }
+
+        const rawReply = await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, {
+          ...deps,
+          metaOut,
+          isDm,
+          history,
+          senderName: event.senderName || '',
+        });
+        const replyText = isDm ? sanitizeDmReply(rawReply) : enforceSingleLine(rawReply);
         if (!replyText) {
           throw new Error('Generated empty reply');
         }
@@ -651,15 +982,21 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
         const replyId = graphResp?.id || graphResp?.message_id || null;
         markEventStatus(event.dedupKey, 'sent');
 
-        // Automatically save customer enquiry into Supabase leads + schedule follow-up + WhatsApp Hello if phone provided
+        if (isDm) {
+          recordDmTurnInMemory(event, event.text, replyText);
+        }
+
+        // Automatically save customer enquiry + MAYA reply into Supabase CRM leads & follow-ups (works with or without phone)
         try {
           await captureSocialEnquiryLead({
             clientName: event.senderName || event.senderId || '',
+            senderId: event.senderId || '',
             platform: event.platform,
             channel: event.channel,
             text: event.text,
+            replyText,
             eventId: event.eventId,
-            autoSendWhatsApp: true,
+            autoSendWhatsApp: false,
             fetchFn: deps.fetchFn || fetch,
           });
         } catch {
@@ -1056,26 +1393,45 @@ export async function replyToAllPendingMetaMessages({
     }
     const metaOut = { usedFastPath: false, tokensSaved: 0 };
     try {
-      const replyText = enforceSingleLine(
-        await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, { ...deps, metaOut })
-      );
+      const isDm = isDmChannel(event.channel);
+      let history = [];
+      if (isDm) {
+        const [loadedHistory] = await Promise.all([
+          loadDmConversationHistory(event),
+          resolveMetaSenderName(event, deps.fetchFn || fetch),
+        ]);
+        history = loadedHistory;
+      }
+      const rawReply = await generateMetaAutoReply(event.text, `${event.platform}:${event.channel}`, {
+        ...deps,
+        metaOut,
+        isDm,
+        history,
+        senderName: event.senderName || '',
+      });
+      const replyText = isDm ? sanitizeDmReply(rawReply) : enforceSingleLine(rawReply);
       if (!replyText) throw new Error('Generated empty reply');
       const graphResp = await sendMetaReply(event, replyText, deps);
       const replyId = graphResp?.id || graphResp?.message_id || null;
       markEventStatus(event.dedupKey, 'sent');
+      if (isDm) {
+        recordDmTurnInMemory(event, event.text, replyText);
+      }
       sent += 1;
       if (metaOut.usedFastPath) fastPathCount += 1;
       tokensSaved += metaOut.tokensSaved || 0;
 
-      // Capture customer enquiry + phone into CRM leads & follow-ups
+      // Capture customer enquiry + MAYA reply into CRM leads & follow-ups
       try {
         await captureSocialEnquiryLead({
           clientName: event.senderName || event.senderId || '',
+          senderId: event.senderId || '',
           platform: event.platform,
           channel: event.channel,
           text: event.text,
+          replyText,
           eventId: event.eventId,
-          autoSendWhatsApp: true,
+          autoSendWhatsApp: false,
           fetchFn: deps.fetchFn || fetch,
         });
       } catch {

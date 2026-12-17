@@ -355,16 +355,20 @@ export async function sendWhatsAppHello({
  */
 export async function captureSocialEnquiryLead({
   clientName = '',
+  senderId = '',
   platform = 'facebook',
   channel = 'fb_dm',
   text = '',
+  replyText = '',
   eventId = '',
   createdAt = '',
   autoSendWhatsApp = true,
   fetchFn = fetch,
 } = {}) {
   const cleanName = String(clientName || '').trim();
+  const cleanSenderId = String(senderId || '').trim();
   const cleanText = String(text || '').trim();
+  const cleanReply = String(replyText || '').trim();
 
   if (!supabase) {
     return { saved: false, reason: 'Supabase not configured' };
@@ -372,16 +376,37 @@ export async function captureSocialEnquiryLead({
   if (!cleanName && !cleanText) {
     return { saved: false, reason: 'Empty enquiry' };
   }
-  if (isSelfActorLocal('', cleanName)) {
+  if (isSelfActorLocal(cleanSenderId, cleanName)) {
     return { saved: false, reason: 'Self actor ignored' };
   }
 
   const phoneInfo = extractPhoneNumber(cleanText);
   const details = extractTravelDetails(cleanText);
   const source = String(platform).toLowerCase().includes('insta') ? 'Instagram' : 'Facebook';
-  const displayName = cleanName || (phoneInfo ? `Social Lead (${phoneInfo.formatted})` : 'Social Enquiry');
-  const snippet = cleanText.replace(/\s+/g, ' ').slice(0, 260);
-  const noteLine = `[${channel}] ${snippet}`;
+  const isNumericOnlyName = /^\d{6,}$/.test(cleanName);
+  const friendlyName = !isNumericOnlyName && cleanName ? cleanName : '';
+  const displayName =
+    friendlyName ||
+    (phoneInfo ? `Social Lead (${phoneInfo.formatted})` : cleanSenderId ? `${source} User (${cleanSenderId.slice(-6)})` : 'Social Enquiry');
+
+  const channelLabelMap = {
+    fb_dm: 'FB DM',
+    ig_dm: 'IG DM',
+    fb_comment: 'FB Comment',
+    fb_ad_comment: 'FB Ad Comment',
+    ig_comment: 'IG Comment',
+    ig_ad_comment: 'IG Ad Comment',
+  };
+  const channelLabel = channelLabelMap[channel] || channel;
+  const isoStamp = createdAt && !Number.isNaN(Date.parse(createdAt))
+    ? new Date(createdAt).toISOString()
+    : new Date().toISOString();
+  const sidTag = cleanSenderId ? `[sid:${cleanSenderId}] ` : '';
+  const snippet = cleanText.replace(/\s+/g, ' ').slice(0, 320);
+  const noteLine = `[${isoStamp}] [${channelLabel}] ${sidTag}${snippet}`;
+  const replyLine = cleanReply
+    ? `[${new Date(Date.parse(isoStamp) + 1000).toISOString()}] [MAYA ${channelLabel}] ${cleanReply.replace(/\s+/g, ' ').slice(0, 420)}`
+    : '';
 
   let existingLead = null;
 
@@ -399,7 +424,22 @@ export async function captureSocialEnquiryLead({
     }
   }
 
-  // 2. Otherwise deduplicate by client_name + source
+  // 2. Deduplicate by Meta senderId tag in notes (keeps multi-turn DM threads on one lead card)
+  if (!existingLead && cleanSenderId) {
+    try {
+      const { data } = await supabase
+        .from('leads')
+        .select('*')
+        .eq('source', source)
+        .ilike('notes', `%[sid:${cleanSenderId}]%`)
+        .limit(1);
+      if (data && data.length > 0) existingLead = data[0];
+    } catch {
+      // continue
+    }
+  }
+
+  // 3. Otherwise deduplicate by client_name + source
   if (!existingLead && cleanName) {
     try {
       const { data } = await supabase
@@ -419,6 +459,14 @@ export async function captureSocialEnquiryLead({
 
   if (existingLead) {
     const updates = {};
+    if (
+      friendlyName &&
+      (!existingLead.client_name ||
+        /^\d{6,}$/.test(String(existingLead.client_name).trim()) ||
+        /^(Social Enquiry|Social Lead|Facebook User|Instagram User)/i.test(String(existingLead.client_name).trim()))
+    ) {
+      updates.client_name = friendlyName;
+    }
     if (phoneInfo && !existingLead.phone) {
       updates.phone = phoneInfo.formatted;
     }
@@ -428,12 +476,22 @@ export async function captureSocialEnquiryLead({
     if (details.travelMonth && !existingLead.travel_month) {
       updates.travel_month = details.travelMonth;
     }
-    if (phoneInfo && existingLead.temperature !== 'Hot') {
+    if (details.serviceInterest && existingLead.service_interest === 'Flight' && details.serviceInterest !== 'Flight') {
+      updates.service_interest = details.serviceInterest;
+    }
+    if ((phoneInfo || details.route) && existingLead.temperature !== 'Hot') {
       updates.temperature = 'Hot';
     }
-    const existingNotes = String(existingLead.notes || '');
-    if (snippet && !existingNotes.includes(snippet.slice(0, 60))) {
-      updates.notes = existingNotes ? `${existingNotes}\n${noteLine}` : noteLine;
+    let nextNotes = String(existingLead.notes || '');
+    const isDm = channel === 'fb_dm' || channel === 'ig_dm';
+    if (snippet && (isDm || !nextNotes.includes(snippet.slice(0, 60)))) {
+      nextNotes = nextNotes ? `${nextNotes}\n${noteLine}` : noteLine;
+    }
+    if (replyLine && (isDm || !nextNotes.includes(cleanReply.slice(0, 60)))) {
+      nextNotes = nextNotes ? `${nextNotes}\n${replyLine}` : replyLine;
+    }
+    if (nextNotes !== String(existingLead.notes || '')) {
+      updates.notes = nextNotes;
     }
 
     if (Object.keys(updates).length > 0) {
@@ -454,6 +512,7 @@ export async function captureSocialEnquiryLead({
     }
   } else {
     try {
+      const initialNotes = [noteLine, replyLine].filter(Boolean).join('\n');
       const payload = {
         client_name: displayName,
         phone: phoneInfo ? phoneInfo.formatted : null,
@@ -465,7 +524,7 @@ export async function captureSocialEnquiryLead({
         budget_cad: null,
         temperature: phoneInfo || details.route ? 'Hot' : 'Warm',
         status: 'New',
-        notes: noteLine,
+        notes: initialNotes,
       };
       const { data, error } = await supabase.from('leads').insert(payload).select('*').single();
       if (error) throw error;
