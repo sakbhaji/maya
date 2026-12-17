@@ -260,8 +260,8 @@ export async function sendWhatsAppHello({
       const { data: existingMsgs } = await supabase
         .from('whatsapp_messages')
         .select('id')
-        .eq('direction', 'outbound')
-        .ilike('phone', `%${local10}`)
+        .eq('direction', 'Outbound')
+        .ilike('phone_number', `%${local10}%`)
         .limit(1);
       if (existingMsgs && existingMsgs.length > 0) {
         return {
@@ -323,12 +323,13 @@ export async function sendWhatsAppHello({
     if (supabase) {
       try {
         await supabase.from('whatsapp_messages').insert({
-          phone: `+${digits}`,
+          wa_message_id: messageId,
+          phone_number: `+${digits}`,
           client_name: clientName || null,
-          direction: 'outbound',
-          body: message,
+          direction: 'Outbound',
+          message_text: message,
           replied_by_maya: true,
-          created_at: new Date().toISOString(),
+          delivery_status: 'Sent',
         });
       } catch {
         // non-blocking
