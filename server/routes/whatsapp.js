@@ -46,87 +46,92 @@ router.get('/webhook', (req, res) => {
   return res.sendStatus(403);
 });
 
-// POST /api/whatsapp/webhook — Receives incoming WhatsApp messages & auto-replies via MAYA
-router.post('/webhook', async (req, res) => {
-  // Always ACK immediately so Meta doesn't retry
-  res.sendStatus(200);
+export async function handleIncomingWhatsAppWebhook(payload) {
+  const entry = payload?.entry?.[0];
+  const change = entry?.changes?.[0]?.value;
+  const msg = change?.messages?.[0];
+  const contact = change?.contacts?.[0];
 
-  try {
-    const entry = req.body?.entry?.[0];
-    const change = entry?.changes?.[0]?.value;
-    const msg = change?.messages?.[0];
-    const contact = change?.contacts?.[0];
+  if (!msg || msg.type !== 'text') return { handled: false, reason: 'no_text_message' };
 
-    if (!msg || msg.type !== 'text') return;
+  const fromPhone = msg.from;
+  const clientName = contact?.profile?.name || `WhatsApp Client (${fromPhone})`;
+  const textBody = msg.text?.body?.trim();
+  if (!textBody) return { handled: false, reason: 'empty_text' };
 
-    const fromPhone = msg.from;
-    const clientName = contact?.profile?.name || `WhatsApp Client (${fromPhone})`;
-    const textBody = msg.text?.body?.trim();
-    if (!textBody) return;
+  // 1. Log inbound message to Supabase if available
+  let leadId = null;
+  if (supabase) {
+    const { data: existingLead } = await supabase
+      .from('leads')
+      .select('id')
+      .ilike('phone', `%${fromPhone.slice(-10)}%`)
+      .limit(1)
+      .maybeSingle();
 
-    // 1. Log inbound message to Supabase if available
-    let leadId = null;
-    if (supabase) {
-      const { data: existingLead } = await supabase
+    if (existingLead?.id) {
+      leadId = existingLead.id;
+    } else {
+      const { data: createdLead } = await supabase
         .from('leads')
+        .insert({
+          client_name: clientName,
+          phone: `+${fromPhone}`,
+          source: 'WhatsApp',
+          service_interest: 'Flight',
+          temperature: 'Hot',
+          status: 'New',
+          notes: `Auto-captured from WhatsApp: ${textBody.slice(0, 200)}`,
+        })
         .select('id')
-        .ilike('phone', `%${fromPhone.slice(-10)}%`)
-        .limit(1)
-        .maybeSingle();
+        .single();
+      leadId = createdLead?.id || null;
+    }
 
-      if (existingLead?.id) {
-        leadId = existingLead.id;
-      } else {
-        const { data: createdLead } = await supabase
-          .from('leads')
-          .insert({
-            client_name: clientName,
-            phone: `+${fromPhone}`,
-            source: 'WhatsApp',
-            service_interest: 'Flight',
-            temperature: 'Hot',
-            status: 'New',
-            notes: `Auto-captured from WhatsApp: ${textBody.slice(0, 200)}`,
-          })
-          .select('id')
-          .single();
-        leadId = createdLead?.id || null;
-      }
+    await supabase.from('whatsapp_messages').insert({
+      wa_message_id: msg.id,
+      phone_number: `+${fromPhone}`,
+      client_name: clientName,
+      lead_id: leadId,
+      direction: 'Inbound',
+      message_text: textBody,
+      replied_by_maya: false,
+      delivery_status: 'Received',
+    });
+  }
 
+  // 2. Generate MAYA Hinglish reply & send via WhatsApp Cloud API
+  if (isWhatsAppConfigured) {
+    const prompt = `[WhatsApp Client Inquiry from ${clientName} (+${fromPhone}) — reply warmly in short Hinglish as MAYA from Guruji Travel, ask helpful travel details like route/dates/budget, do NOT expose internal CRM data] ${textBody}`;
+    const aiRes = await runAIAssistant([], prompt);
+    const sent = await sendWhatsAppText(fromPhone, aiRes.reply);
+
+    if (supabase) {
       await supabase.from('whatsapp_messages').insert({
-        wa_message_id: msg.id,
+        wa_message_id: sent?.messages?.[0]?.id || null,
         phone_number: `+${fromPhone}`,
         client_name: clientName,
         lead_id: leadId,
-        direction: 'Inbound',
-        message_text: textBody,
-        replied_by_maya: false,
-        delivery_status: 'Received',
+        direction: 'Outbound',
+        message_text: aiRes.reply,
+        replied_by_maya: true,
+        delivery_status: 'Sent',
       });
     }
+    return { handled: true, replied: true, to: fromPhone };
+  }
 
-    // 2. Generate MAYA Hinglish reply & send via WhatsApp Cloud API
-    if (isWhatsAppConfigured) {
-      const prompt = `[WhatsApp Client Inquiry from ${clientName} (+${fromPhone}) — reply warmly in short Hinglish as MAYA from Guruji Travel, ask helpful travel details like route/dates/budget, do NOT expose internal CRM data] ${textBody}`;
-      const aiRes = await runAIAssistant([], prompt);
-      const sent = await sendWhatsAppText(fromPhone, aiRes.reply);
+  return { handled: true, replied: false, reason: 'whatsapp_not_configured' };
+}
 
-      if (supabase) {
-        await supabase.from('whatsapp_messages').insert({
-          wa_message_id: sent?.messages?.[0]?.id || null,
-          phone_number: `+${fromPhone}`,
-          client_name: clientName,
-          lead_id: leadId,
-          direction: 'Outbound',
-          message_text: aiRes.reply,
-          replied_by_maya: true,
-          delivery_status: 'Sent',
-        });
-      }
-    }
+// POST /api/whatsapp/webhook — Receives incoming WhatsApp messages & auto-replies via MAYA
+router.post('/webhook', async (req, res) => {
+  try {
+    await handleIncomingWhatsAppWebhook(req.body);
   } catch (err) {
     console.error('WhatsApp webhook error:', err.message);
   }
+  return res.sendStatus(200);
 });
 
 // POST /api/whatsapp/send — Send a manual or follow-up WhatsApp message to any lead

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import { config } from '../config.js';
 import { processMetaWebhookPayload } from '../services/metaAutoReply.js';
+import { handleIncomingWhatsAppWebhook } from './whatsapp.js';
 import { isTriggerConfigured, triggerTask } from '../services/triggerClient.js';
 
 const router = express.Router();
@@ -87,7 +88,11 @@ router.post('/', async (req, res) => {
 
   // Direct execution (existing working path): await before returning 200 so Vercel does not freeze mid-reply
   try {
-    await processMetaWebhookPayload(payload);
+    if (String(objectType).toLowerCase() === 'whatsapp_business_account') {
+      await handleIncomingWhatsAppWebhook(payload);
+    } else {
+      await processMetaWebhookPayload(payload);
+    }
   } catch (err) {
     console.error(`[Meta Webhook] Auto-reply processing error: ${err.message}`);
   }
