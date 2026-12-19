@@ -182,8 +182,9 @@ router.post('/:id/execute', async (req, res) => {
         item.message_draft ||
         `Namaste ${item.client_name} ji! Main Maya bol rahi hoon Guruji Travel se. Aapke travel plan ke baare me follow-up kar rahi thi — kya hum flight/package options finalize karein?`;
 
+      const version = config.metaGraphApiVersion || 'v27.0';
       const waRes = await fetch(
-        `https://graph.facebook.com/v21.0/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`,
+        `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`,
         {
           method: 'POST',
           headers: {
@@ -207,6 +208,21 @@ router.post('/:id/execute', async (req, res) => {
         .from('follow_ups')
         .update({ status: 'Sent', updated_at: new Date().toISOString() })
         .eq('id', item.id);
+
+      try {
+        await supabase.from('whatsapp_messages').insert({
+          wa_message_id: waData?.messages?.[0]?.id || null,
+          phone_number: `+${cleanPhone}`,
+          client_name: item.client_name || null,
+          lead_id: item.lead_id || null,
+          direction: 'Outbound',
+          message_text: text,
+          replied_by_maya: true,
+          delivery_status: 'Sent',
+        });
+      } catch {
+        // non-blocking
+      }
 
       return res.json({ ok: true, channel: 'WhatsApp', message: `WhatsApp follow-up sent to ${item.client_name}!` });
     }

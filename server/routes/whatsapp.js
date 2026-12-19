@@ -1,17 +1,36 @@
 import express from 'express';
 import { config, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
-import { runAIAssistant } from '../aiAgent.js';
+import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.js';
+import { extractTravelDetails } from '../services/socialLeadCapture.js';
 
 const router = express.Router();
+
+const WA_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
+const processedWaMsgIds = new Map();
+
+function claimWaMessage(msgId) {
+  if (!msgId) return true;
+  const now = Date.now();
+  const prev = processedWaMsgIds.get(msgId);
+  if (prev && now - prev < WA_DEDUP_TTL_MS) return false;
+  processedWaMsgIds.set(msgId, now);
+  if (processedWaMsgIds.size > 5000) {
+    for (const [k, ts] of processedWaMsgIds.entries()) {
+      if (now - ts > WA_DEDUP_TTL_MS || processedWaMsgIds.size > 5000) processedWaMsgIds.delete(k);
+    }
+  }
+  return true;
+}
 
 async function sendWhatsAppText(toPhone, text) {
   if (!isWhatsAppConfigured) {
     throw new Error('WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID are required in .env.');
   }
 
+  const version = config.metaGraphApiVersion || 'v27.0';
   const cleanPhone = String(toPhone).replace(/[^\d]/g, '');
-  const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
 
   const res = await fetch(url, {
     method: 'POST',
@@ -34,6 +53,30 @@ async function sendWhatsAppText(toPhone, text) {
   return data;
 }
 
+async function loadWhatsAppHistory(phoneDigits, limit = 10) {
+  if (!supabase || !phoneDigits) return [];
+  try {
+    const tail10 = String(phoneDigits).replace(/[^\d]/g, '').slice(-10);
+    if (!tail10) return [];
+    const { data } = await supabase
+      .from('whatsapp_messages')
+      .select('direction, message_text, created_at')
+      .ilike('phone_number', `%${tail10}%`)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    return (data || [])
+      .slice()
+      .reverse()
+      .filter((m) => m.message_text)
+      .map((m) => ({
+        role: m.direction === 'Outbound' ? 'assistant' : 'user',
+        content: String(m.message_text).trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
 // GET /api/whatsapp/webhook — Meta Webhook Verification
 router.get('/webhook', (req, res) => {
   const mode = req.query['hub.mode'];
@@ -46,82 +89,160 @@ router.get('/webhook', (req, res) => {
   return res.sendStatus(403);
 });
 
-export async function handleIncomingWhatsAppWebhook(payload) {
-  const entry = payload?.entry?.[0];
-  const change = entry?.changes?.[0]?.value;
-  const msg = change?.messages?.[0];
-  const contact = change?.contacts?.[0];
+export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
+  const entries = Array.isArray(payload?.entry) ? payload.entry : [];
+  const results = [];
 
-  if (!msg || msg.type !== 'text') return { handled: false, reason: 'no_text_message' };
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const value = change?.value || {};
+      const messages = Array.isArray(value.messages) ? value.messages : [];
+      const contacts = Array.isArray(value.contacts) ? value.contacts : [];
 
-  const fromPhone = msg.from;
-  const clientName = contact?.profile?.name || `WhatsApp Client (${fromPhone})`;
-  const textBody = msg.text?.body?.trim();
-  if (!textBody) return { handled: false, reason: 'empty_text' };
+      for (const msg of messages) {
+        if (!msg || msg.type !== 'text') continue;
+        const msgId = String(msg.id || '').trim();
+        const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
+        const textBody = String(msg.text?.body || '').trim();
+        if (!fromPhone || !textBody) continue;
 
-  // 1. Log inbound message to Supabase if available
-  let leadId = null;
-  if (supabase) {
-    const { data: existingLead } = await supabase
-      .from('leads')
-      .select('id')
-      .ilike('phone', `%${fromPhone.slice(-10)}%`)
-      .limit(1)
-      .maybeSingle();
+        // 1. In-memory + Supabase dedup (prevents duplicate replies on Meta webhook retries)
+        if (!claimWaMessage(msgId)) {
+          results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'duplicate_event' });
+          continue;
+        }
+        if (supabase && msgId) {
+          try {
+            const { data: dup } = await supabase
+              .from('whatsapp_messages')
+              .select('id')
+              .eq('wa_message_id', msgId)
+              .limit(1);
+            if (dup && dup.length > 0) {
+              results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'already_logged' });
+              continue;
+            }
+          } catch {
+            // continue
+          }
+        }
 
-    if (existingLead?.id) {
-      leadId = existingLead.id;
-    } else {
-      const { data: createdLead } = await supabase
-        .from('leads')
-        .insert({
-          client_name: clientName,
-          phone: `+${fromPhone}`,
-          source: 'WhatsApp',
-          service_interest: 'Flight',
-          temperature: 'Hot',
-          status: 'New',
-          notes: `Auto-captured from WhatsApp: ${textBody.slice(0, 200)}`,
-        })
-        .select('id')
-        .single();
-      leadId = createdLead?.id || null;
+        const matchedContact = contacts.find((c) => String(c.wa_id || '').replace(/[^\d]/g, '') === fromPhone) || contacts[0];
+        const clientName = matchedContact?.profile?.name || `WhatsApp Client (+${fromPhone})`;
+        const details = extractTravelDetails(textBody);
+
+        // 2. Load prior multi-turn WhatsApp history BEFORE logging current inbound message
+        const history = await loadWhatsAppHistory(fromPhone, 10);
+
+        // 3. Upsert & enrich lead in Client CRM + schedule follow-up if new
+        let leadId = null;
+        if (supabase) {
+          const tail10 = fromPhone.slice(-10);
+          const { data: existingLead } = await supabase
+            .from('leads')
+            .select('*')
+            .ilike('phone', `%${tail10}%`)
+            .limit(1)
+            .maybeSingle();
+
+          const stamp = new Date().toISOString();
+          if (existingLead?.id) {
+            leadId = existingLead.id;
+            const patch = {};
+            if (details.route && !existingLead.route_or_destination) patch.route_or_destination = details.route;
+            if (details.travelMonth && !existingLead.travel_month) patch.travel_month = details.travelMonth;
+            if (details.serviceInterest && existingLead.service_interest === 'Flight' && details.serviceInterest !== 'Flight') {
+              patch.service_interest = details.serviceInterest;
+            }
+            if (existingLead.temperature !== 'Hot') patch.temperature = 'Hot';
+            if (Object.keys(patch).length > 0) {
+              await supabase.from('leads').update(patch).eq('id', existingLead.id);
+            }
+          } else {
+            const { data: createdLead } = await supabase
+              .from('leads')
+              .insert({
+                client_name: clientName,
+                phone: `+${fromPhone}`,
+                source: 'WhatsApp',
+                service_interest: details.serviceInterest || 'Flight',
+                route_or_destination: details.route || null,
+                travel_month: details.travelMonth || null,
+                temperature: 'Hot',
+                status: 'New',
+                notes: `[${stamp}] [WhatsApp] ${textBody.slice(0, 260)}`,
+              })
+              .select('id')
+              .single();
+            leadId = createdLead?.id || null;
+
+            if (leadId) {
+              try {
+                await supabase.from('follow_ups').insert({
+                  lead_id: leadId,
+                  client_name: clientName,
+                  phone: `+${fromPhone}`,
+                  channel: 'WhatsApp',
+                  scheduled_for: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+                  message_draft: `Follow up with ${clientName} regarding ${details.route || details.serviceInterest || 'travel enquiry'}.`,
+                  status: 'Pending',
+                });
+              } catch {
+                // non-blocking
+              }
+            }
+          }
+
+          await supabase.from('whatsapp_messages').insert({
+            wa_message_id: msgId || null,
+            phone_number: `+${fromPhone}`,
+            client_name: clientName,
+            lead_id: leadId,
+            direction: 'Inbound',
+            message_text: textBody,
+            replied_by_maya: false,
+            delivery_status: 'Received',
+          });
+        }
+
+        // 4. Generate warm multi-turn customer-safe travel-advisor reply & send via WhatsApp Cloud API
+        if (isWhatsAppConfigured || typeof deps.sendFn === 'function') {
+          const rawReply = await generateDmChatReply(textBody, 'whatsapp:wa_dm', {
+            ...deps,
+            history,
+            senderName: clientName,
+          });
+          const replyText = sanitizeDmReply(rawReply);
+          const sent = typeof deps.sendFn === 'function'
+            ? await deps.sendFn(fromPhone, replyText)
+            : await sendWhatsAppText(fromPhone, replyText);
+
+          if (supabase) {
+            await supabase.from('whatsapp_messages').insert({
+              wa_message_id: sent?.messages?.[0]?.id || null,
+              phone_number: `+${fromPhone}`,
+              client_name: clientName,
+              lead_id: leadId,
+              direction: 'Outbound',
+              message_text: replyText,
+              replied_by_maya: true,
+              delivery_status: 'Sent',
+            });
+          }
+          results.push({ msgId, to: fromPhone, status: 'replied', replyText });
+        } else {
+          results.push({ msgId, to: fromPhone, status: 'logged_only', reason: 'whatsapp_not_configured' });
+        }
+      }
     }
-
-    await supabase.from('whatsapp_messages').insert({
-      wa_message_id: msg.id,
-      phone_number: `+${fromPhone}`,
-      client_name: clientName,
-      lead_id: leadId,
-      direction: 'Inbound',
-      message_text: textBody,
-      replied_by_maya: false,
-      delivery_status: 'Received',
-    });
   }
 
-  // 2. Generate MAYA Hinglish reply & send via WhatsApp Cloud API
-  if (isWhatsAppConfigured) {
-    const prompt = `[WhatsApp Client Inquiry from ${clientName} (+${fromPhone}) — reply warmly in short Hinglish as MAYA from Guruji Travel, ask helpful travel details like route/dates/budget, do NOT expose internal CRM data] ${textBody}`;
-    const aiRes = await runAIAssistant([], prompt);
-    const sent = await sendWhatsAppText(fromPhone, aiRes.reply);
-
-    if (supabase) {
-      await supabase.from('whatsapp_messages').insert({
-        wa_message_id: sent?.messages?.[0]?.id || null,
-        phone_number: `+${fromPhone}`,
-        client_name: clientName,
-        lead_id: leadId,
-        direction: 'Outbound',
-        message_text: aiRes.reply,
-        replied_by_maya: true,
-        delivery_status: 'Sent',
-      });
-    }
-    return { handled: true, replied: true, to: fromPhone };
-  }
-
-  return { handled: true, replied: false, reason: 'whatsapp_not_configured' };
+  return {
+    handled: results.length > 0,
+    replied: results.filter((r) => r.status === 'replied').length,
+    results,
+  };
 }
 
 // POST /api/whatsapp/webhook — Receives incoming WhatsApp messages & auto-replies via MAYA
@@ -132,6 +253,23 @@ router.post('/webhook', async (req, res) => {
     console.error('WhatsApp webhook error:', err.message);
   }
   return res.sendStatus(200);
+});
+
+// GET /api/whatsapp/messages — Recent WhatsApp messages for CRM / Inbox views
+router.get('/messages', async (req, res) => {
+  try {
+    if (!supabase) return res.json([]);
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 100));
+    const { data, error } = await supabase
+      .from('whatsapp_messages')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (error) throw new Error(error.message);
+    res.json(data || []);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // POST /api/whatsapp/send — Send a manual or follow-up WhatsApp message to any lead
