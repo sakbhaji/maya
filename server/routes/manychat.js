@@ -23,15 +23,34 @@ function withTimeout(promise, ms = 2000) {
   ]);
 }
 
-function resolveChannelMeta(rawChannel = '', rawPlatform = '') {
-  const combined = `${rawChannel} ${rawPlatform}`.toLowerCase();
-  if (combined.includes('insta') || combined.includes('ig')) {
+function resolveChannelMeta(body = {}) {
+  const combined = `${body.channel || ''} ${body.trigger || ''} ${body.platform || ''}`.toLowerCase();
+  if (
+    combined.includes('insta') ||
+    combined.includes('ig') ||
+    Boolean(body.ig_id || body.ig_username || body.ig_last_interaction)
+  ) {
     return { platform: 'instagram', channel: 'ig_dm' };
   }
-  if (combined.includes('whatsapp') || combined.includes('wa')) {
+  if (combined.includes('whatsapp') || combined.includes('wa') || Boolean(body.whatsapp_phone)) {
     return { platform: 'whatsapp', channel: 'whatsapp_dm' };
   }
   return { platform: 'facebook', channel: 'fb_dm' };
+}
+
+function buildManyChatResponse(text, platform = 'facebook', extra = {}) {
+  const safeText = String(text || '').slice(0, 1000);
+  const content = {
+    ...(platform === 'instagram' ? { type: 'instagram' } : {}),
+    ...(platform === 'whatsapp' ? { type: 'whatsapp' } : {}),
+    messages: [{ type: 'text', text: safeText }],
+  };
+  return {
+    version: 'v2',
+    content,
+    reply: safeText,
+    ...extra,
+  };
 }
 
 function recordLocalTurn(key, userText, replyText) {
@@ -107,9 +126,9 @@ router.get('/status', (_req, res) => {
  * Always responds quickly within ManyChat's timeout while keeping multi-turn memory.
  */
 router.post('/', async (req, res) => {
+  const body = req.body || {};
+  const { platform, channel } = resolveChannelMeta(body);
   try {
-    const body = req.body || {};
-
     const subscriberId = String(
       body.id || body.subscriber_id || body.contact_id || body.ig_id || ''
     ).trim();
@@ -131,17 +150,8 @@ router.post('/', async (req, res) => {
     if (!incomingText) {
       const greeting =
         'Hello! 😊 Thank you for messaging Guruji Travel. How can we help you with your flights, holiday packages, or visa enquiry today? ✈️';
-      return res.status(200).json({
-        version: 'v2',
-        content: { messages: [{ type: 'text', text: greeting }] },
-        reply: greeting,
-      });
+      return res.status(200).json(buildManyChatResponse(greeting, platform, { channel, platform }));
     }
-
-    const { platform, channel } = resolveChannelMeta(
-      body.channel || body.trigger || '',
-      body.platform || (body.ig_id || body.ig_username ? 'instagram' : 'facebook')
-    );
 
     const history = await loadSubscriberHistory(subscriberId, phone);
     const contextLabel = `${platform}:${channel}`;
@@ -178,32 +188,12 @@ router.post('/', async (req, res) => {
       console.warn('[ManyChat CRM Capture]', err.message);
     }
 
-    return res.status(200).json({
-      version: 'v2',
-      content: {
-        messages: [
-          {
-            type: 'text',
-            text: replyText,
-          },
-        ],
-      },
-      reply: replyText,
-      channel,
-      platform,
-    });
+    return res.status(200).json(buildManyChatResponse(replyText, platform, { channel, platform }));
   } catch (err) {
     console.error('[ManyChat Webhook Error]', err);
     const fallback =
       'Thank you for messaging Guruji Travel! 😊 Please share your travel route and dates, and our team will get back to you shortly. ✈️';
-    return res.status(200).json({
-      version: 'v2',
-      content: {
-        messages: [{ type: 'text', text: fallback }],
-      },
-      reply: fallback,
-      error: err.message,
-    });
+    return res.status(200).json(buildManyChatResponse(fallback, platform, { error: err.message }));
   }
 });
 
