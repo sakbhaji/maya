@@ -115,25 +115,29 @@ router.post('/', async (req, res) => {
     const contextLabel = `${platform}:${channel}`;
     const replyText = await generateDmChatReply(incomingText, contextLabel, {
       history,
-      customerName: clientName,
+      senderName: clientName,
     });
 
-    // Save/enrich lead + schedule follow-up in Supabase CRM (non-blocking if phone missing)
+    // Save/enrich lead + chat turn in Supabase CRM BEFORE responding so Vercel keeps the full multi-turn memory
     const combinedText = phone && !incomingText.includes(phone)
       ? `${incomingText} (Phone: ${phone})`
       : incomingText;
 
-    captureSocialEnquiryLead({
-      clientName,
-      senderId: subscriberId,
-      platform: platform === 'whatsapp' ? 'facebook' : platform,
-      channel: channel === 'whatsapp_dm' ? 'fb_dm' : channel,
-      text: combinedText,
-      replyText,
-      eventId: `mc_${subscriberId || Date.now()}_${Date.now()}`,
-      createdAt: new Date().toISOString(),
-      autoSendWhatsApp: false,
-    }).catch((err) => console.warn('[ManyChat CRM Capture]', err.message));
+    try {
+      await captureSocialEnquiryLead({
+        clientName,
+        senderId: subscriberId,
+        platform: platform === 'whatsapp' ? 'facebook' : platform,
+        channel: channel === 'whatsapp_dm' ? 'fb_dm' : channel,
+        text: combinedText,
+        replyText,
+        eventId: `mc_${subscriberId || Date.now()}_${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        autoSendWhatsApp: false,
+      });
+    } catch (err) {
+      console.warn('[ManyChat CRM Capture]', err.message);
+    }
 
     // Return ManyChat v2 Dynamic Content format + plain `reply` field for Response Mapping
     return res.status(200).json({

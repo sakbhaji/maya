@@ -538,6 +538,20 @@ export async function generateDmChatReply(userText, contextLabel = 'facebook:fb_
     }
   }
 
+  // Mid-conversation fallback: never repeat a cold "Welcome to Guruji Travel" greeting if chat is already underway
+  if (history.length > 0) {
+    if (hasGurmukhi(trimmed)) {
+      return `ਧੰਨਵਾਦ! 😊 ਮੈਂ ਤੁਹਾਡੀ ਡਿਟੇਲ ਨੋਟ ਕਰ ਲਈ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਨਾਮ ਅਤੇ ਫੋਨ/WhatsApp ਨੰਬਰ ਸ਼ੇਅਰ ਕਰ ਦਿਓ ਤਾਂ ਜੋ ਸਾਡੀ ਟੀਮ ਤੁਹਾਨੂੰ ਬੈਸਟ ਆਪਸ਼ਨ ਦੱਸ ਸਕੇ।`;
+    }
+    if (hasDevanagari(trimmed)) {
+      return `धन्यवाद! 😊 मैंने आपकी डिटेल्स नोट कर ली हैं। कृपया अपना नाम और कॉलिंग/WhatsApp नंबर शेयर कर दें ताकि हमारी टीम आपको बेस्ट ऑप्शंस दे सके।`;
+    }
+    if (looksHindiOrPunjabiRoman(trimmed)) {
+      return `Shukriya! 😊 Maine aapki details note kar li hain. Please apna naam aur calling/WhatsApp number share kar dein taaki humari team aapko best options bhej sake.`;
+    }
+    return `Got it, thank you! 😊 I've noted those details. Could you please share your name and calling/WhatsApp number so our team can check the best options for you?`;
+  }
+
   // Warm conversational fallback (never a robotic WhatsApp redirect)
   if (hasGurmukhi(trimmed)) {
     return `ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ! 😊 ਗੁਰੂਜੀ ਟ੍ਰੈਵਲ ਵਿੱਚ ਤੁਹਾਡਾ ਸਵਾਗਤ ਹੈ। ਤੁਸੀਂ ਕਿਸ ਸ਼ਹਿਰ ਤੋਂ ਕਿੱਥੇ ਦੀ ਫਲਾਈਟ, ਵੀਜ਼ਾ ਜਾਂ ਟੂਰ ਪੈਕੇਜ ਬਾਰੇ ਪੁੱਛਣਾ ਚਾਹੁੰਦੇ ਹੋ?`;
