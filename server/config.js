@@ -59,6 +59,7 @@ export const config = {
   googleAdsDeveloperToken: (process.env.GOOGLE_ADS_DEVELOPER_TOKEN || '').trim(),
   googleAdsCustomerId: (process.env.GOOGLE_ADS_CUSTOMER_ID || '').replace(/-/g, '').trim(),
   ga4PropertyId: (process.env.GA4_PROPERTY_ID || '').trim(),
+  manychatApiKey: (process.env.MANYCHAT_API_KEY || '').trim(),
 };
 
 export const isSupabaseConfigured = Boolean(
@@ -106,4 +107,8 @@ export const isTriggerConfigured = Boolean(
 
 export const isGoogleOAuthConfigured = Boolean(
   config.googleClientId && config.googleClientSecret
+);
+
+export const isManyChatConfigured = Boolean(
+  config.manychatApiKey && !config.manychatApiKey.includes('your-manychat')
 );

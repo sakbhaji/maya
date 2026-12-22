@@ -30,6 +30,7 @@ import campaignsRoutes from './routes/campaigns.js';
 import googleWorkspaceRoutes from './routes/googleWorkspace.js';
 import invoicesRoutes from './routes/invoices.js';
 import skillsRoutes from './routes/skills.js';
+import manychatRoutes from './routes/manychat.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,6 +60,7 @@ app.use('/api/whatsapp', whatsappRoutes);
 app.use('/api/followups', followupsRoutes);
 app.use('/api/sainik-calls', sainikCallsRoutes);
 app.use('/api/webhooks/meta', metaWebhookRoutes);
+app.use('/api/webhooks/manychat', manychatRoutes);
 app.use('/api/campaigns', campaignsRoutes);
 app.use('/api/google', googleWorkspaceRoutes);
 app.use('/api/invoices', invoicesRoutes);
