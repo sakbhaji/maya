@@ -9,6 +9,20 @@ import { captureSocialEnquiryLead } from '../services/socialLeadCapture.js';
 
 const router = express.Router();
 
+const MC_HISTORY_MAX_TURNS = 10;
+const mcHistoryCache = new Map();
+
+function withTimeout(promise, ms = 2000) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([
+    Promise.resolve(promise).finally(() => clearTimeout(timer)),
+    timeout,
+  ]);
+}
+
 function resolveChannelMeta(rawChannel = '', rawPlatform = '') {
   const combined = `${rawChannel} ${rawPlatform}`.toLowerCase();
   if (combined.includes('insta') || combined.includes('ig')) {
@@ -20,9 +34,27 @@ function resolveChannelMeta(rawChannel = '', rawPlatform = '') {
   return { platform: 'facebook', channel: 'fb_dm' };
 }
 
+function recordLocalTurn(key, userText, replyText) {
+  if (!key) return;
+  const prev = mcHistoryCache.get(key) || [];
+  const next = [
+    ...prev,
+    { role: 'user', content: String(userText || '').trim() },
+    { role: 'assistant', content: String(replyText || '').trim() },
+  ].slice(-MC_HISTORY_MAX_TURNS);
+  mcHistoryCache.set(key, next);
+}
+
 async function loadSubscriberHistory(subscriberId, phone = '') {
+  const cacheKey = subscriberId || String(phone || '').replace(/\D/g, '').slice(-10);
+  if (cacheKey && mcHistoryCache.has(cacheKey)) {
+    const cached = mcHistoryCache.get(cacheKey);
+    if (Array.isArray(cached) && cached.length > 0) {
+      return cached.slice(-MC_HISTORY_MAX_TURNS);
+    }
+  }
   if (!supabase) return [];
-  try {
+  const queryDb = async () => {
     if (subscriberId) {
       const { data } = await supabase
         .from('leads')
@@ -30,7 +62,7 @@ async function loadSubscriberHistory(subscriberId, phone = '') {
         .ilike('notes', `%[sid:${subscriberId}]%`)
         .limit(1);
       if (data?.[0]?.notes) {
-        return parseDmHistoryFromNotes(data[0].notes).slice(-10);
+        return parseDmHistoryFromNotes(data[0].notes).slice(-MC_HISTORY_MAX_TURNS);
       }
     }
     const local10 = String(phone || '').replace(/\D/g, '').slice(-10);
@@ -41,8 +73,16 @@ async function loadSubscriberHistory(subscriberId, phone = '') {
         .ilike('phone', `%${local10}`)
         .limit(1);
       if (data?.[0]?.notes) {
-        return parseDmHistoryFromNotes(data[0].notes).slice(-10);
+        return parseDmHistoryFromNotes(data[0].notes).slice(-MC_HISTORY_MAX_TURNS);
       }
+    }
+    return [];
+  };
+  try {
+    const turns = await withTimeout(queryDb(), 1500);
+    if (Array.isArray(turns) && turns.length > 0 && cacheKey) {
+      mcHistoryCache.set(cacheKey, turns);
+      return turns;
     }
   } catch {
     // non-blocking
@@ -64,22 +104,20 @@ router.get('/status', (_req, res) => {
 
 /**
  * ManyChat External Request / Dynamic Content Webhook
- * Receives Messenger, Instagram DM, Comment-to-DM, or WhatsApp messages from ManyChat,
- * runs MAYA Travel Advisor AI with 10-turn memory, logs to Supabase CRM,
- * and returns ManyChat v2 Dynamic Content JSON so ManyChat replies instantly.
+ * Always responds quickly within ManyChat's timeout while keeping multi-turn memory.
  */
 router.post('/', async (req, res) => {
   try {
     const body = req.body || {};
 
-    // Support both ManyChat Full Subscriber Data payload and custom key-value External Request bodies
     const subscriberId = String(
       body.id || body.subscriber_id || body.contact_id || body.ig_id || ''
     ).trim();
     const firstName = String(body.first_name || '').trim();
     const lastName = String(body.last_name || '').trim();
-    const clientName =
-      String(body.name || body.full_name || `${firstName} ${lastName}`.trim() || body.ig_username || '').trim();
+    const clientName = String(
+      body.name || body.full_name || `${firstName} ${lastName}`.trim() || body.ig_username || ''
+    ).trim();
     const phone = String(body.phone || body.whatsapp_phone || '').trim();
     const incomingText = String(
       body.message ||
@@ -91,18 +129,12 @@ router.post('/', async (req, res) => {
     ).trim();
 
     if (!incomingText) {
+      const greeting =
+        'Hello! 😊 Thank you for messaging Guruji Travel. How can we help you with your flights, holiday packages, or visa enquiry today? ✈️';
       return res.status(200).json({
         version: 'v2',
-        content: {
-          messages: [
-            {
-              type: 'text',
-              text: 'Hello! 😊 Thank you for messaging Guruji Travel. How can we help you with your flights, holiday packages, or visa enquiry today? ✈️',
-            },
-          ],
-        },
-        reply:
-          'Hello! 😊 Thank you for messaging Guruji Travel. How can we help you with your flights, holiday packages, or visa enquiry today? ✈️',
+        content: { messages: [{ type: 'text', text: greeting }] },
+        reply: greeting,
       });
     }
 
@@ -118,28 +150,34 @@ router.post('/', async (req, res) => {
       senderName: clientName,
     });
 
-    // Save/enrich lead + chat turn in Supabase CRM BEFORE responding so Vercel keeps the full multi-turn memory
-    const combinedText = phone && !incomingText.includes(phone)
-      ? `${incomingText} (Phone: ${phone})`
-      : incomingText;
+    const cacheKey = subscriberId || String(phone || '').replace(/\D/g, '').slice(-10);
+    recordLocalTurn(cacheKey, incomingText, replyText);
 
+    const combinedText =
+      phone && !incomingText.includes(phone)
+        ? `${incomingText} (Phone: ${phone})`
+        : incomingText;
+
+    // Cap CRM write wait at 1.8s so ManyChat never hits its Dynamic Content timeout
     try {
-      await captureSocialEnquiryLead({
-        clientName,
-        senderId: subscriberId,
-        platform: platform === 'whatsapp' ? 'facebook' : platform,
-        channel: channel === 'whatsapp_dm' ? 'fb_dm' : channel,
-        text: combinedText,
-        replyText,
-        eventId: `mc_${subscriberId || Date.now()}_${Date.now()}`,
-        createdAt: new Date().toISOString(),
-        autoSendWhatsApp: false,
-      });
+      await withTimeout(
+        captureSocialEnquiryLead({
+          clientName,
+          senderId: subscriberId,
+          platform: platform === 'whatsapp' ? 'facebook' : platform,
+          channel: channel === 'whatsapp_dm' ? 'fb_dm' : channel,
+          text: combinedText,
+          replyText,
+          eventId: `mc_${subscriberId || Date.now()}_${Date.now()}`,
+          createdAt: new Date().toISOString(),
+          autoSendWhatsApp: false,
+        }),
+        1800
+      );
     } catch (err) {
       console.warn('[ManyChat CRM Capture]', err.message);
     }
 
-    // Return ManyChat v2 Dynamic Content format + plain `reply` field for Response Mapping
     return res.status(200).json({
       version: 'v2',
       content: {
