@@ -2,6 +2,8 @@ import express from 'express';
 import { config, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.js';
+import { isEmergencyStopped } from '../services/mayaPolicy.js';
+import { handleOwnerWhatsAppCommand, isOwnerWhatsApp } from '../services/ownerBossMode.js';
 import { extractTravelDetails } from '../services/socialLeadCapture.js';
 
 const router = express.Router();
@@ -126,6 +128,51 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
           } catch {
             // continue
           }
+        }
+
+        // 1b. Owner WhatsApp Boss Mode (Pankaj Ji can control MAYA directly from WhatsApp)
+        if (isOwnerWhatsApp(fromPhone)) {
+          const bossReply = await handleOwnerWhatsAppCommand(textBody);
+          if (isWhatsAppConfigured || typeof deps.sendFn === 'function') {
+            const sent = typeof deps.sendFn === 'function'
+              ? await deps.sendFn(fromPhone, bossReply)
+              : await sendWhatsAppText(fromPhone, bossReply);
+            if (supabase) {
+              try {
+                await supabase.from('whatsapp_messages').insert([
+                  {
+                    wa_message_id: msgId || null,
+                    phone_number: `+${fromPhone}`,
+                    client_name: 'Owner (Boss Mode)',
+                    direction: 'Inbound',
+                    message_text: textBody,
+                    replied_by_maya: false,
+                    delivery_status: 'Received',
+                  },
+                  {
+                    wa_message_id: sent?.messages?.[0]?.id || null,
+                    phone_number: `+${fromPhone}`,
+                    client_name: 'Owner (Boss Mode)',
+                    direction: 'Outbound',
+                    message_text: bossReply,
+                    replied_by_maya: true,
+                    delivery_status: 'Sent',
+                  },
+                ]);
+              } catch {
+                // non-blocking
+              }
+            }
+          }
+          results.push({ msgId, to: fromPhone, status: 'owner_command', replyText: bossReply });
+          continue;
+        }
+
+        // 1c. Global Emergency Stop check (pauses automated customer replies when owner sends STOP ALL)
+        const stop = await isEmergencyStopped().catch(() => ({ on: false }));
+        if (stop.on) {
+          results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'emergency_stop' });
+          continue;
         }
 
         const matchedContact = contacts.find((c) => String(c.wa_id || '').replace(/[^\d]/g, '') === fromPhone) || contacts[0];

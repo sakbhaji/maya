@@ -1,5 +1,6 @@
 import { config, isGeminiConfigured, isMetaAIConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
+import { getActiveChatLessonsBlock, selfCritiqueAndLearn } from './mayaMemory.js';
 import { recordExecutionLog, setAgentState, tryZeroTokenFastPath } from './skillLoader.js';
 import { captureSocialEnquiryLead } from './socialLeadCapture.js';
 
@@ -399,8 +400,9 @@ CONVERSATION RULES — FOLLOW EVERY SINGLE ONE:
 10. If asked about cab or taxi booking, politely inform them that we do not offer cab booking, and offer help with flights, visas, hotels, or tour packages instead.
 11. AUTHORITY & GUARDRAILS: You are authorized to collect requirements, answer general questions, log leads/follow-ups, and send approved WhatsApp thank-you/owner-alert templates. You are NOT authorized to promise refunds, cancellations, date changes, visa approvals, exact ticket fares, or live seat availability—escalate those to our team. Only share our WhatsApp (${WHATSAPP_DISPLAY}) if the customer specifically asks for it.`;
 
-async function callMetaAIDmChat(history, userText, contextLabel, senderName, fetchFn) {
-  const messages = [{ role: 'system', content: DM_CHAT_SYSTEM_PROMPT }];
+async function callMetaAIDmChat(history, userText, contextLabel, senderName, fetchFn, lessonsBlock = '') {
+  const systemPrompt = lessonsBlock ? `${DM_CHAT_SYSTEM_PROMPT}\n\n${lessonsBlock}` : DM_CHAT_SYSTEM_PROMPT;
+  const messages = [{ role: 'system', content: systemPrompt }];
   for (const turn of history || []) {
     if (turn?.content && (turn.role === 'user' || turn.role === 'assistant')) {
       messages.push({ role: turn.role, content: String(turn.content) });
@@ -442,9 +444,10 @@ async function callMetaAIDmChat(history, userText, contextLabel, senderName, fet
   return sanitizeDmReply(content);
 }
 
-async function callGeminiDmChat(history, userText, contextLabel, senderName, fetchFn) {
+async function callGeminiDmChat(history, userText, contextLabel, senderName, fetchFn, lessonsBlock = '') {
   const model = config.geminiModel || 'gemini-3.5-flash-lite';
   const key = encodeURIComponent(config.geminiApiKey);
+  const systemPrompt = lessonsBlock ? `${DM_CHAT_SYSTEM_PROMPT}\n\n${lessonsBlock}` : DM_CHAT_SYSTEM_PROMPT;
 
   const endpoints = config.geminiApiKey.startsWith('AQ.')
     ? [
@@ -472,7 +475,7 @@ async function callGeminiDmChat(history, userText, contextLabel, senderName, fet
   });
 
   const payload = {
-    systemInstruction: { parts: [{ text: DM_CHAT_SYSTEM_PROMPT }] },
+    systemInstruction: { parts: [{ text: systemPrompt }] },
     contents,
     generationConfig: {
       temperature: 0.45,
@@ -520,11 +523,16 @@ export async function generateDmChatReply(userText, contextLabel = 'facebook:fb_
     return sanitizeDmReply(out);
   }
 
+  const lessonsBlock = await getActiveChatLessonsBlock().catch(() => '');
+
   // Primary: Meta AI, Fallback: Gemini
   if (isMetaAIConfigured) {
     try {
-      const reply = await callMetaAIDmChat(history, trimmed, contextLabel, senderName, fetchFn);
-      if (reply) return reply;
+      const reply = await callMetaAIDmChat(history, trimmed, contextLabel, senderName, fetchFn, lessonsBlock);
+      if (reply) {
+        selfCritiqueAndLearn({ customerText: trimmed, mayaReply: reply, history, channel: contextLabel }).catch(() => {});
+        return reply;
+      }
     } catch (err) {
       console.warn(`[Meta AutoReply DM] Meta AI unavailable (${err.message}); trying Gemini fallback`);
     }
@@ -532,8 +540,11 @@ export async function generateDmChatReply(userText, contextLabel = 'facebook:fb_
 
   if (isGeminiConfigured) {
     try {
-      const reply = await callGeminiDmChat(history, trimmed, contextLabel, senderName, fetchFn);
-      if (reply) return reply;
+      const reply = await callGeminiDmChat(history, trimmed, contextLabel, senderName, fetchFn, lessonsBlock);
+      if (reply) {
+        selfCritiqueAndLearn({ customerText: trimmed, mayaReply: reply, history, channel: contextLabel }).catch(() => {});
+        return reply;
+      }
     } catch (err) {
       console.warn(`[Meta AutoReply DM] Gemini unavailable (${err.message}); using conversational fallback`);
     }

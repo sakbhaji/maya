@@ -64,6 +64,15 @@ export const config = {
   googleAdsCustomerId: (process.env.GOOGLE_ADS_CUSTOMER_ID || '').replace(/-/g, '').trim(),
   ga4PropertyId: (process.env.GA4_PROPERTY_ID || '').trim(),
   manychatApiKey: (process.env.MANYCHAT_API_KEY || '').trim(),
+  serpapiApiKey: (process.env.SERPAPI_API_KEY || '').trim(),
+  flightCacheSeconds: Math.max(60, Number(process.env.FLIGHT_CACHE_SECONDS) || 900),
+  autoPauseAds: String(process.env.AUTO_PAUSE_ADS || '').toLowerCase() === 'true',
+  adDailyAccountLimit: Number(process.env.AD_DAILY_ACCOUNT_LIMIT) || 100,
+  adMinSpend: Number(process.env.AD_MIN_SPEND) || 100,
+  adMinClicks: Number(process.env.AD_MIN_CLICKS) || 100,
+  adMinAgeHours: Number(process.env.AD_MIN_AGE_HOURS) || 72,
+  adMaxCostPerBooking: Number(process.env.AD_MAX_COST_PER_BOOKING) || 80,
+  adCooldownHours: Number(process.env.AD_COOLDOWN_HOURS) || 24,
 };
 
 export const isSupabaseConfigured = Boolean(
@@ -115,4 +124,8 @@ export const isGoogleOAuthConfigured = Boolean(
 
 export const isManyChatConfigured = Boolean(
   config.manychatApiKey && !config.manychatApiKey.includes('your-manychat')
+);
+
+export const isSerpApiConfigured = Boolean(
+  config.serpapiApiKey && !config.serpapiApiKey.includes('your-serpapi')
 );

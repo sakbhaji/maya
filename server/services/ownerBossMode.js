@@ -1,0 +1,224 @@
+import { config } from '../config.js';
+import { supabase } from '../supabaseClient.js';
+import { getCommandCentreData, updateMetaCampaignStatus } from './commandCentre.js';
+import { extractIataPairFromRoute, searchCheapestFlights } from './flightSearch.js';
+import { listMemories, writeMemory } from './mayaMemory.js';
+import { checkPolicy, evaluateAdEvidence, isEmergencyStopped, setEmergencyStop } from './mayaPolicy.js';
+import { formatRouteWithIata } from './socialLeadCapture.js';
+
+export function isOwnerWhatsApp(phoneDigits = '') {
+  const cleanFrom = String(phoneDigits || '').replace(/\D/g, '').slice(-10);
+  const cleanOwner = String(config.ownerWhatsAppNumber || '').replace(/\D/g, '').slice(-10);
+  return Boolean(cleanFrom && cleanOwner && cleanFrom === cleanOwner);
+}
+
+/**
+ * WhatsApp-First "Boss Mode" for Pankaj Ji (+1 416-827-4163).
+ * Allows operating MAYA, checking live leads/ads/flights, saving permanent rules,
+ * fixing CRM/dashboard data, and toggling emergency stop — without opening the dashboard.
+ */
+export async function handleOwnerWhatsAppCommand(rawText = '') {
+  const text = String(rawText || '').trim();
+  const lower = text.toLowerCase();
+
+  // 1. Emergency Stop / Resume
+  if (/^(stop\s*all|emergency\s*stop|pause\s*maya)$/i.test(text)) {
+    await setEmergencyStop(true, 'Pankaj Ji (WhatsApp)', 'Owner WhatsApp STOP ALL');
+    return '🛑 *Emergency Stop ACTIVATED.* All automated outbound actions and ad mutations are frozen until you reply *RESUME ALL*.';
+  }
+  if (/^(resume\s*all|start\s*maya|unpause\s*maya)$/i.test(text)) {
+    await setEmergencyStop(false, 'Pankaj Ji (WhatsApp)', 'Owner WhatsApp RESUME ALL');
+    return '✅ *MAYA Resumed.* Normal autonomous operations and alerts are active again.';
+  }
+
+  // 2. Save Verified Owner Rule ("REMEMBER: ..." or "RULE: ...")
+  const rememberMatch = text.match(/^(?:remember|rule|yaad\s*rakho)\s*[:\-]\s*(.+)$/i);
+  if (rememberMatch && rememberMatch[1]) {
+    const ruleText = rememberMatch[1].trim();
+    await writeMemory({
+      category: 'procedural',
+      scope: 'owner_rule',
+      text: ruleText,
+      source: 'Pankaj Ji (WhatsApp)',
+      importance: 95,
+      verified: true,
+    });
+    return `🧠 *Verified Rule Saved:*\n"${ruleText}"\n\nI will follow this across all future client chats and decisions.`;
+  }
+
+  // 3. View Learned Chat Lessons & Owner Rules
+  if (/^(lessons|memory|rules|self\s*check)$/i.test(text)) {
+    const [rules, lessons] = await Promise.all([
+      listMemories({ scope: 'owner_rule', limit: 5 }),
+      listMemories({ scope: 'chat_lesson', limit: 5 }),
+    ]);
+    const parts = ['🧠 *MAYA Brain — Active Rules & Self-Learned Lessons*'];
+    if (rules.length > 0) {
+      parts.push('\n*Owner Rules:*');
+      rules.forEach((r, i) => parts.push(`${i + 1}. ${r.text}`));
+    }
+    if (lessons.length > 0) {
+      parts.push('\n*Self-Critique Chat Improvements:*');
+      lessons.forEach((l, i) => parts.push(`${i + 1}. ${l.text}`));
+    }
+    if (rules.length === 0 && lessons.length === 0) {
+      parts.push('\nNo custom rules or chat mistakes logged yet. Reply *REMEMBER: <rule>* anytime to teach me.');
+    }
+    return parts.join('\n');
+  }
+
+  // 4. Live Cheapest Flight Search via SerpApi Google Flights
+  // Examples: "FLIGHT YVR DEL 2027-02-15 2027-03-01" or "check flight vancouver to delhi"
+  const flightCmd = text.match(/^(?:flight|flights|fare|check\s+flight)\s+(.+)$/i);
+  if (flightCmd && flightCmd[1]) {
+    const body = flightCmd[1].trim();
+    const dates = body.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+    const tokens = body.replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').trim();
+    let pair = extractIataPairFromRoute(tokens);
+    if (!pair) {
+      const words = tokens.split(/[\s,->→]+/).filter(Boolean);
+      if (words.length >= 2) {
+        pair = { departure: words[0], arrival: words[1] };
+      }
+    }
+    if (!pair) {
+      return '✈️ Format: *FLIGHT YVR DEL 2027-02-15* (optional return date: *FLIGHT YVR DEL 2027-02-15 2027-03-01*)';
+    }
+    const res = await searchCheapestFlights({
+      departure: pair.departure,
+      arrival: pair.arrival,
+      outboundDate: dates[0] || '',
+      returnDate: dates[1] || '',
+    });
+    if (!res.ok) {
+      return `⚠️ Flight search failed: ${res.error}`;
+    }
+    const lines = [
+      `✈️ *${res.route}* (${res.tripType} | ${res.outboundDate}${res.returnDate ? ` → ${res.returnDate}` : ''})${res.cached ? ' [Cached]' : ''}`,
+    ];
+    if (res.options.length === 0) {
+      lines.push('No live fares found for these exact dates.');
+    } else {
+      res.options.slice(0, 3).forEach((o, i) => {
+        lines.push(`${i + 1}. *${o.airline}* — ~${o.currency} $${o.price} (${o.stopsLabel}, ${o.duration}) on ${o.platform}`);
+      });
+    }
+    if (res.priceLevel) lines.push(`Price trend: *${res.priceLevel}*`);
+    return lines.join('\n');
+  }
+
+  // 5. Latest Hot Leads (with IATA airport codes)
+  if (/^(leads|hot\s*leads|enquiries|today|brief|status)$/i.test(text) || /\b(latest\s+leads|hot\s+leads|aaj\s+ki\s+leads)\b/i.test(lower)) {
+    if (!supabase) return '⚠️ Supabase CRM is not connected.';
+    const { data: leads } = await supabase
+      .from('leads')
+      .select('client_name, source, route_or_destination, travel_month, phone, status, created_at')
+      .order('created_at', { ascending: false })
+      .limit(8);
+    const stop = await isEmergencyStopped();
+    const lines = [`📊 *MAYA Executive Brief* ${stop.on ? '🛑 (PAUSED)' : '🟢 (LIVE)'}`];
+    if (!leads || leads.length === 0) {
+      lines.push('No recent leads found.');
+    } else {
+      lines.push('\n*Latest Enquiries (IATA):*');
+      leads.forEach((l, i) => {
+        const route = l.route_or_destination ? formatRouteWithIata(l.route_or_destination) : 'Route TBD';
+        const month = l.travel_month ? ` | ${l.travel_month}` : '';
+        const contact = l.phone ? ` | ${l.phone}` : '';
+        lines.push(`${i + 1}. *${l.client_name}* (${l.source}) — ${route}${month}${contact} [${l.status}]`);
+      });
+    }
+    lines.push('\nCommands: *FLIGHT YVR DEL 2027-02-15* • *ADS* • *REMEMBER: <rule>* • *LESSONS* • *STOP ALL*');
+    return lines.join('\n');
+  }
+
+  // 6. Meta Ads Audit (with deterministic Evidence Gate)
+  if (/^(ads|meta\s*ads|campaigns|ad\s*status)$/i.test(text)) {
+    const data = await getCommandCentreData({ range: '7d', mode: 'cached' });
+    const campaigns = data?.ads?.campaigns || [];
+    if (campaigns.length === 0) {
+      return '📢 No Meta Ads data synced yet. Reply *SYNC DASHBOARD* to refresh live Meta Ads.';
+    }
+    const lines = [
+      `📢 *Meta Ads Audit (Last 7d)* — Spent: *$${data.ads.summary?.amountSpent ?? 0}* | Leads: *${data.ads.summary?.leads ?? 0}*`,
+    ];
+    campaigns.slice(0, 5).forEach((c) => {
+      const ev = evaluateAdEvidence({
+        spend: c.spend,
+        clicks: c.clicks,
+        leads: c.leads,
+        status: c.effectiveStatus,
+        ageHours: 96,
+      });
+      const flag = ev.shouldPause ? '⚠️ Recommend PAUSE' : '✅ OK';
+      lines.push(`• *${c.name}* (${c.effectiveStatus}) — $${c.spend}, ${c.leads} leads | ${flag} [ID: ${c.id}]`);
+    });
+    lines.push('\nTo pause any campaign, reply: *PAUSE AD <campaign_id>*');
+    return lines.join('\n');
+  }
+
+  // 7. Pause Meta Ad Campaign (Owner-approved execution)
+  const pauseMatch = text.match(/^pause\s+ad\s+(\d+)$/i);
+  if (pauseMatch && pauseMatch[1]) {
+    const campaignId = pauseMatch[1];
+    const policy = await checkPolicy('pause_ad', { ad: { id: campaignId } }, { approved: true });
+    if (policy.decision === 'deny') {
+      return `⛔ Action blocked by policy: ${policy.reason}`;
+    }
+    try {
+      await updateMetaCampaignStatus(campaignId, 'PAUSED');
+      await writeMemory({
+        category: 'decision',
+        scope: 'business',
+        text: `Paused Meta campaign ${campaignId} per owner WhatsApp instruction.`,
+        source: 'Pankaj Ji (WhatsApp)',
+        importance: 80,
+        verified: true,
+      });
+      return `✅ Meta campaign *${campaignId}* has been *PAUSED*.`;
+    } catch (err) {
+      return `⚠️ Could not pause campaign ${campaignId}: ${err.message}`;
+    }
+  }
+
+  // 8. Self-Healing Dashboard Fixes (Mark lead converted / Clear failed logs / Live Sync)
+  const convertMatch = text.match(/^(?:mark|set|convert)\s+(.+?)\s+(?:as\s+)?(converted|quoted|closed|contacted)$/i);
+  if (convertMatch && supabase) {
+    const nameQuery = convertMatch[1].trim();
+    const nextStatus = convertMatch[2].charAt(0).toUpperCase() + convertMatch[2].slice(1).toLowerCase();
+    const { data: found } = await supabase
+      .from('leads')
+      .select('id, client_name')
+      .ilike('client_name', `%${nameQuery}%`)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (!found || found.length === 0) {
+      return `⚠️ No lead matching "${nameQuery}" found in CRM.`;
+    }
+    await supabase.from('leads').update({ status: nextStatus }).eq('id', found[0].id);
+    return `✅ Dashboard & CRM updated: *${found[0].client_name}* is now marked *${nextStatus}*.`;
+  }
+
+  if (/^(sync\s*dashboard|refresh\s*dashboard|clear\s*failed)$/i.test(text)) {
+    if (/clear\s*failed/i.test(text) && supabase) {
+      await supabase.from('meta_reply_logs').delete().eq('status', 'failed');
+      return '✅ Cleared historical failed task logs from dashboard.';
+    }
+    await getCommandCentreData({ range: '30d', mode: 'live' });
+    return '✅ Dashboard synced live with Meta Ads & Social channels.';
+  }
+
+  // Default Owner Help Menu
+  return [
+    '👋 *MAYA Boss Mode Active (No Dashboard Needed)*',
+    'Reply with any command:',
+    '• *LEADS* — Latest enquiries with IATA codes',
+    '• *FLIGHT YVR DEL 2027-02-15* — Live cheapest airline & price (Google Flights)',
+    '• *ADS* — Meta Ads audit & pause recommendations',
+    '• *PAUSE AD <id>* — Pause a campaign immediately',
+    '• *MARK <Name> CONVERTED* — Update CRM & dashboard live',
+    '• *REMEMBER: <rule>* — Save permanent business/chat rule',
+    '• *LESSONS* — See what MAYA learned from past chat mistakes',
+    '• *STOP ALL* / *RESUME ALL* — Emergency kill-switch',
+  ].join('\n');
+}
