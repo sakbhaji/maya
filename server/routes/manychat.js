@@ -180,7 +180,7 @@ router.post('/', async (req, res) => {
           replyText,
           eventId: `mc_${subscriberId || Date.now()}_${Date.now()}`,
           createdAt: new Date().toISOString(),
-          autoSendWhatsApp: false,
+          autoSendWhatsApp: true,
         }),
         1800
       );

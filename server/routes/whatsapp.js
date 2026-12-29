@@ -300,4 +300,173 @@ router.post('/send', async (req, res) => {
   }
 });
 
+// Exported helper: send an approved Meta WhatsApp template message (works outside 24h window)
+export async function sendWhatsAppTemplate(
+  toPhone,
+  templateName,
+  bodyParams = [],
+  languageCode = 'en_US'
+) {
+  if (!isWhatsAppConfigured) {
+    throw new Error('WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID are required.');
+  }
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const cleanPhone = String(toPhone || '').replace(/[^\d]/g, '');
+  if (!cleanPhone || cleanPhone.length < 10) {
+    throw new Error('Valid recipient phone number with country code is required.');
+  }
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+
+  const components =
+    Array.isArray(bodyParams) && bodyParams.length > 0
+      ? [
+          {
+            type: 'body',
+            parameters: bodyParams.map((val) => ({
+              type: 'text',
+              text: String(val ?? '').trim().slice(0, 1000) || '-',
+            })),
+          },
+        ]
+      : [];
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.whatsappToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: cleanPhone,
+      type: 'template',
+      template: {
+        name: String(templateName || '').trim(),
+        language: { code: languageCode || 'en_US' },
+        ...(components.length > 0 ? { components } : {}),
+      },
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `WhatsApp template send error (${res.status})`);
+  }
+  return data;
+}
+
+// GET /api/whatsapp/templates — List all WhatsApp templates & approval statuses on the WABA
+router.get('/templates', async (_req, res) => {
+  try {
+    if (!config.whatsappToken || !config.whatsappWabaId) {
+      return res.status(400).json({ error: 'WHATSAPP_TOKEN and WHATSAPP_WABA_ID are required.' });
+    }
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappWabaId)}/message_templates?fields=id,name,status,category,language,components&limit=50`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${config.whatsappToken}` },
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error?.message || `Meta template list error (${resp.status})`);
+    }
+    return res.json({ ok: true, wabaId: config.whatsappWabaId, templates: data.data || [] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/whatsapp/templates — Submit a new WhatsApp template to Meta for approval
+router.post('/templates', async (req, res) => {
+  try {
+    if (!config.whatsappToken || !config.whatsappWabaId) {
+      return res.status(400).json({ error: 'WHATSAPP_TOKEN and WHATSAPP_WABA_ID are required.' });
+    }
+    const {
+      name,
+      category = 'UTILITY',
+      language = 'en_US',
+      bodyText,
+      exampleValues = [],
+    } = req.body || {};
+
+    const cleanName = String(name || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '');
+
+    if (!cleanName || !bodyText) {
+      return res.status(400).json({ error: 'name and bodyText are required.' });
+    }
+
+    const bodyComponent = {
+      type: 'BODY',
+      text: String(bodyText).trim(),
+    };
+    if (Array.isArray(exampleValues) && exampleValues.length > 0) {
+      bodyComponent.example = {
+        body_text: [exampleValues.map((v) => String(v ?? '').trim() || 'sample')],
+      };
+    }
+
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappWabaId)}/message_templates`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${config.whatsappToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: cleanName,
+        category: String(category || 'UTILITY').toUpperCase(),
+        language: String(language || 'en_US').trim(),
+        components: [bodyComponent],
+      }),
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data?.error?.message || `Meta template create error (${resp.status})`);
+    }
+    return res.status(201).json({
+      ok: true,
+      id: data.id,
+      name: cleanName,
+      status: data.status || 'PENDING',
+      category: data.category || String(category).toUpperCase(),
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/whatsapp/templates/send — Manually send an approved WhatsApp template
+router.post('/templates/send', async (req, res) => {
+  try {
+    const { phone, templateName, params = [], language = 'en_US', client_name, lead_id } = req.body || {};
+    if (!phone || !templateName) {
+      return res.status(400).json({ error: 'phone and templateName are required.' });
+    }
+    const sent = await sendWhatsAppTemplate(phone, templateName, params, language);
+    if (supabase) {
+      await supabase.from('whatsapp_messages').insert({
+        wa_message_id: sent?.messages?.[0]?.id || null,
+        phone_number: phone,
+        client_name: client_name || null,
+        lead_id: lead_id || null,
+        direction: 'Outbound',
+        message_text: `[Template: ${templateName}] ${Array.isArray(params) ? params.join(' | ') : ''}`,
+        replied_by_maya: true,
+        delivery_status: 'Sent',
+      });
+    }
+    return res.json({ ok: true, result: sent });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
 export default router;

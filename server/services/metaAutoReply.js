@@ -394,9 +394,10 @@ CONVERSATION RULES — FOLLOW EVERY SINGLE ONE:
    - Holiday/Hotel: destination, travel dates, number of people, and preference.
 6. Read the conversation history carefully—NEVER re-ask information the customer already shared. Acknowledge what they gave you and ask only for what is still missing.
 7. Once you understand their main travel requirement, warmly ask for their name (if not known) and calling/WhatsApp number so our team (always say "our team" / "hum" / "hamari team"—NEVER mention individual staff names like Pankaj Ji) can check live fares and send the best options.
-8. If the customer shares their phone number, thank them warmly and confirm our team has noted their details and will reach out shortly with the best options.
-9. If asked about cab or taxi booking, politely inform them that we do not offer cab booking, and offer help with flights, visas, hotels, or tour packages instead.
-10. NEVER invent fake ticket prices, live seat availability, exact flight timings, or visa approval guarantees. Only share our WhatsApp (${WHATSAPP_DISPLAY}) if the customer specifically asks for it.`;
+8. CRITICAL — NO REPEAT PHONE ASK: If the customer declines to share a phone/WhatsApp number or asks you to send details here in DM (e.g. "send here", "reply here", "no number"), NEVER ask for their phone/WhatsApp number again! Politely confirm our team will share options right here in DM.
+9. If the customer shares their phone number, thank them warmly and confirm our team has noted their details and will also reach out on WhatsApp shortly with the best options.
+10. If asked about cab or taxi booking, politely inform them that we do not offer cab booking, and offer help with flights, visas, hotels, or tour packages instead.
+11. AUTHORITY & GUARDRAILS: You are authorized to collect requirements, answer general questions, log leads/follow-ups, and send approved WhatsApp thank-you/owner-alert templates. You are NOT authorized to promise refunds, cancellations, date changes, visa approvals, exact ticket fares, or live seat availability—escalate those to our team. Only share our WhatsApp (${WHATSAPP_DISPLAY}) if the customer specifically asks for it.`;
 
 async function callMetaAIDmChat(history, userText, contextLabel, senderName, fetchFn) {
   const messages = [{ role: 'system', content: DM_CHAT_SYSTEM_PROMPT }];

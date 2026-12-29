@@ -186,14 +186,48 @@ export function extractTravelDetails(text) {
   };
 }
 
+const CITY_TO_IATA = {
+  toronto: 'YYZ', yyz: 'YYZ', vancouver: 'YVR', yvr: 'YVR',
+  edmonton: 'YEG', yeg: 'YEG', calgary: 'YYC', yyc: 'YYC',
+  'prince george': 'YXS', yxs: 'YXS', montreal: 'YUL', yul: 'YUL',
+  winnipeg: 'YWG', ottawa: 'YOW', brampton: 'YYZ', surrey: 'YVR', mississauga: 'YYZ',
+  delhi: 'DEL', 'new delhi': 'DEL', del: 'DEL', amritsar: 'ATQ', punjab: 'ATQ', atq: 'ATQ',
+  mumbai: 'BOM', bom: 'BOM', chandigarh: 'IXC', ixc: 'IXC', ahmedabad: 'AMD', amd: 'AMD',
+  hyderabad: 'HYD', bangalore: 'BLR', bengaluru: 'BLR', chennai: 'MAA', kolkata: 'CCU',
+  jaipur: 'JAI', kochi: 'COK', goa: 'GOI', dubai: 'DXB', doha: 'DOH', 'abu dhabi': 'AUH',
+  istanbul: 'IST', london: 'LHR', cairo: 'CAI',
+};
+
+export function formatRouteWithIata(routeText = '') {
+  const raw = String(routeText || '').trim();
+  if (!raw) return 'Route pending';
+  const parts = raw
+    .split(/\s*(?:->|→|–|-|\bto\b)\s*/i)
+    .map((p) => p.replace(/\b(from|price|flight|flights|round\s*trip|one\s*way)\b/gi, '').trim())
+    .filter(Boolean);
+  const mapCode = (p) => {
+    const lower = p.toLowerCase();
+    for (const [city, code] of Object.entries(CITY_TO_IATA)) {
+      if (lower.includes(city)) return code;
+    }
+    return p.toUpperCase().slice(0, 12);
+  };
+  if (parts.length >= 2) return `${mapCode(parts[0])} → ${mapCode(parts[1])}`;
+  const lower = raw.toLowerCase();
+  for (const [city, code] of Object.entries(CITY_TO_IATA)) {
+    if (lower.includes(city)) return code;
+  }
+  return raw;
+}
+
 export function buildWhatsAppHelloMessage({ clientName = '', route = '', serviceInterest = 'Flight' } = {}) {
   const firstName = String(clientName || '').trim().split(/\s+/)[0] || 'there';
   const topicPart = route
-    ? ` regarding ${route}`
+    ? ` regarding ${formatRouteWithIata(route)}`
     : serviceInterest && serviceInterest !== 'Flight'
     ? ` regarding ${serviceInterest}`
     : ' regarding your travel enquiry';
-  return `Hello ${firstName}! 😊 Thank you for contacting Guruji Travel${topicPart}. Please share your travel dates and passenger count, and our team will share the best available fares with you right away! ✈️`;
+  return `Hello ${firstName}! 😊 Thank you for contacting Guruji International Travels${topicPart}. Please share your travel dates and passenger count, and our team will share the best available fares with you right away! ✈️`;
 }
 
 export function buildWhatsAppClickLink(phoneDigits, message) {
@@ -301,8 +335,20 @@ export async function sendWhatsAppHello({
         body: JSON.stringify({
           messaging_product: 'whatsapp',
           to: digits,
-          type: 'text',
-          text: { body: message.slice(0, 4000) },
+          type: 'template',
+          template: {
+            name: config.clientThankYouTemplateName || 'enquiry_thank_you',
+            language: { code: 'en_US' },
+            components: [
+              {
+                type: 'body',
+                parameters: [
+                  { type: 'text', text: String(clientName || 'there').trim().split(/\s+/)[0] || 'there' },
+                  { type: 'text', text: route ? formatRouteWithIata(route) : serviceInterest || 'your travel enquiry' },
+                ],
+              },
+            ],
+          },
         }),
       },
       GRAPH_TIMEOUT_MS
@@ -353,6 +399,121 @@ export async function sendWhatsAppHello({
  * schedule a deduplicated follow-up in `follow_ups`,
  * and send/prepare a WhatsApp Hello greeting if a phone number was provided.
  */
+/**
+ * Send an automated IATA airport-code WhatsApp template alert to Owner (Pankaj Ji)
+ * for new Hot enquiries or when a customer shares their phone number.
+ */
+export async function sendOwnerLeadAlert({
+  leadId = null,
+  clientName = '',
+  channel = '',
+  route = '',
+  travelMonth = '',
+  travellers = 'TBD',
+  phone = '',
+  notes = '',
+  fetchFn = fetch,
+} = {}) {
+  const ownerDigits = String(config.ownerWhatsAppNumber || '').replace(/\D/g, '');
+  if (!isWhatsAppConfigured || !ownerDigits || ownerDigits.length < 10) {
+    return { sent: false, status: 'skipped_not_configured' };
+  }
+
+  const iataRoute = formatRouteWithIata(route);
+  const templateName = config.ownerAlertTemplateName || 'new_travel_enquiry_alert';
+  const params = [
+    String(clientName || 'New Client').trim().slice(0, 80),
+    String(channel || 'Social DM').trim().slice(0, 40),
+    iataRoute,
+    String(travelMonth || 'Flexible / TBD').trim().slice(0, 60),
+    String(travellers || 'TBD').trim().slice(0, 40),
+    String(phone || 'Requested DM reply').trim().slice(0, 60),
+    String(notes || 'Please check best available fares').replace(/\s+/g, ' ').trim().slice(0, 180),
+  ];
+
+  // Avoid duplicate owner alerts for the same lead
+  if (supabase && leadId) {
+    try {
+      const { data: prev } = await supabase
+        .from('whatsapp_messages')
+        .select('id')
+        .eq('lead_id', leadId)
+        .eq('direction', 'Outbound')
+        .ilike('phone_number', `%${ownerDigits.slice(-10)}%`)
+        .ilike('message_text', `%[Owner Alert]%`)
+        .limit(1);
+      if (prev && prev.length > 0) {
+        return { sent: false, status: 'already_alerted' };
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+
+  try {
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+    const res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.whatsappToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: ownerDigits,
+          type: 'template',
+          template: {
+            name: templateName,
+            language: { code: 'en_US' },
+            components: [
+              {
+                type: 'body',
+                parameters: params.map((text) => ({ type: 'text', text: text || '-' })),
+              },
+            ],
+          },
+        }),
+      },
+      GRAPH_TIMEOUT_MS
+    );
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        sent: false,
+        status: 'api_error',
+        reason: data?.error?.message || `Owner alert HTTP ${res.status}`,
+      };
+    }
+
+    const messageId = data?.messages?.[0]?.id || null;
+    if (supabase) {
+      try {
+        await supabase.from('whatsapp_messages').insert({
+          wa_message_id: messageId,
+          phone_number: `+${ownerDigits}`,
+          client_name: 'Pankaj Ji (Owner Alert)',
+          lead_id: leadId,
+          direction: 'Outbound',
+          message_text: `[Owner Alert] ${clientName} | ${channel} | ${iataRoute} | ${travelMonth || 'TBD'} | ${phone || 'DM'}`,
+          replied_by_maya: true,
+          delivery_status: 'Sent',
+        });
+      } catch {
+        // non-blocking
+      }
+    }
+
+    return { sent: true, status: 'sent', messageId, iataRoute };
+  } catch (err) {
+    return { sent: false, status: 'api_error', reason: err.message };
+  }
+}
+
 export async function captureSocialEnquiryLead({
   clientName = '',
   senderId = '',
@@ -546,6 +707,27 @@ export async function captureSocialEnquiryLead({
       phone: effectivePhone,
       route: effectiveRoute,
       serviceInterest: lead?.service_interest || details.serviceInterest,
+      fetchFn,
+    });
+  }
+
+  // 3b. Auto Owner Alert (Pankaj Ji) via approved WhatsApp template with IATA airport codes
+  let ownerAlertResult = null;
+  const shouldAlertOwner =
+    autoSendWhatsApp &&
+    isWhatsAppConfigured &&
+    Boolean(config.ownerWhatsAppNumber) &&
+    Boolean(effectiveRoute || effectivePhone) &&
+    (action === 'created' || Boolean(phoneInfo && !existingLead?.phone));
+  if (shouldAlertOwner) {
+    ownerAlertResult = await sendOwnerLeadAlert({
+      leadId: lead?.id || null,
+      clientName: displayName,
+      channel: channelLabel,
+      route: effectiveRoute,
+      travelMonth: lead?.travel_month || details.travelMonth || '',
+      phone: effectivePhone,
+      notes: snippet,
       fetchFn,
     });
   }
