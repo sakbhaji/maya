@@ -1,12 +1,19 @@
 import express from 'express';
-import { isSerpApiConfigured } from '../config.js';
+import { isGitHubConfigured, isSerpApiConfigured, isVercelConfigured } from '../config.js';
 import { searchCheapestFlights } from '../services/flightSearch.js';
 import { listMemories, writeMemory } from '../services/mayaMemory.js';
 import { isEmergencyStopped, setEmergencyStop } from '../services/mayaPolicy.js';
+import {
+  closeSelfHealPR,
+  diagnoseAndProposeFix,
+  fetchRecentVercelErrors,
+  listOpenSelfHealPRs,
+  mergeSelfHealPR,
+} from '../services/mayaSelfHeal.js';
 
 const router = express.Router();
 
-// GET /api/maya/status — Brain health, emergency stop, SerpApi status, active rules & lessons count
+// GET /api/maya/status — Brain health, emergency stop, SerpApi/GitHub/Vercel status, active rules & lessons count
 router.get('/status', async (_req, res) => {
   try {
     const [stop, rules, lessons] = await Promise.all([
@@ -18,6 +25,8 @@ router.get('/status', async (_req, res) => {
       ok: true,
       emergencyStop: stop,
       serpApiConfigured: isSerpApiConfigured,
+      githubConfigured: isGitHubConfigured,
+      vercelConfigured: isVercelConfigured,
       ownerRulesCount: rules.length,
       selfLearnedLessonsCount: lessons.length,
     });
@@ -85,6 +94,62 @@ router.post('/emergency-stop', async (req, res) => {
     const { on, reason = '' } = req.body || {};
     const state = await setEmergencyStop(Boolean(on), 'api', reason);
     return res.json({ ok: true, emergencyStop: state });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/maya/self-heal/logs — Recent Vercel deployment/runtime errors + Supabase failed task logs
+router.get('/self-heal/logs', async (req, res) => {
+  try {
+    const data = await fetchRecentVercelErrors({ limit: Number(req.query.limit) || 12 });
+    return res.json(data);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/maya/self-heal/prs — List open MAYA self-heal Pull Requests awaiting owner approval
+router.get('/self-heal/prs', async (_req, res) => {
+  try {
+    const data = await listOpenSelfHealPRs();
+    return res.status(data.ok ? 200 : 400).json(data);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/maya/self-heal/propose — Diagnose a backend error & open a safe GitHub PR (never pushes to main)
+router.post('/self-heal/propose', async (req, res) => {
+  try {
+    const { targetFile, errorSummary = '', requestedBy = 'api' } = req.body || {};
+    if (!targetFile) {
+      return res.status(400).json({ ok: false, error: 'targetFile (e.g. server/services/flightSearch.js) is required' });
+    }
+    const result = await diagnoseAndProposeFix({ targetFile, errorSummary, requestedBy });
+    return res.status(result.ok ? 201 : 400).json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/maya/self-heal/merge — Owner-approved merge of a MAYA self-heal PR into main
+router.post('/self-heal/merge', async (req, res) => {
+  try {
+    const { prNumber, approvedBy = 'Owner (API)' } = req.body || {};
+    const result = await mergeSelfHealPR(prNumber, { approvedBy });
+    return res.status(result.ok ? 200 : 400).json(result);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/maya/self-heal/close — Reject/close a pending MAYA self-heal PR
+router.post('/self-heal/close', async (req, res) => {
+  try {
+    const { prNumber, reason = 'Closed via API' } = req.body || {};
+    const result = await closeSelfHealPR(prNumber, { reason });
+    return res.status(result.ok ? 200 : 400).json(result);
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }

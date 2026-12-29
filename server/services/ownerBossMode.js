@@ -4,6 +4,13 @@ import { getCommandCentreData, updateMetaCampaignStatus } from './commandCentre.
 import { extractIataPairFromRoute, searchCheapestFlights } from './flightSearch.js';
 import { listMemories, writeMemory } from './mayaMemory.js';
 import { checkPolicy, evaluateAdEvidence, isEmergencyStopped, setEmergencyStop } from './mayaPolicy.js';
+import {
+  closeSelfHealPR,
+  diagnoseAndProposeFix,
+  fetchRecentVercelErrors,
+  listOpenSelfHealPRs,
+  mergeSelfHealPR,
+} from './mayaSelfHeal.js';
 import { formatRouteWithIata } from './socialLeadCapture.js';
 
 export function isOwnerWhatsApp(phoneDigits = '') {
@@ -208,6 +215,68 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
     return '✅ Dashboard synced live with Meta Ads & Social channels.';
   }
 
+  // 9. Self-Healing: Vercel/Supabase Error Logs, Open PRs, Propose Fix PR, Merge/Close PR
+  if (/^(errors|logs|vercel\s*logs|health\s*check)$/i.test(text)) {
+    const data = await fetchRecentVercelErrors({ limit: 5 });
+    const lines = ['🩺 *MAYA Self-Heal — Recent Errors*'];
+    if (data.latestDeployment) {
+      lines.push(`Deploy: *${data.latestDeployment.state}* (${data.latestDeployment.commit || 'latest'})`);
+    }
+    if (data.errors.length === 0) {
+      lines.push('✅ No recent errors found in logs.');
+    } else {
+      data.errors.forEach((e, i) => lines.push(`${i + 1}. [${e.source}] ${e.message.slice(0, 140)}`));
+    }
+    if (data.vercelWarning) lines.push(`ℹ️ ${data.vercelWarning}`);
+    lines.push('\nTo propose a code fix PR: *HEAL server/services/<file>.js <issue>*');
+    return lines.join('\n');
+  }
+
+  if (/^(prs|open\s*prs|approvals)$/i.test(text)) {
+    const res = await listOpenSelfHealPRs();
+    if (!res.ok) return `⚠️ ${res.error}`;
+    if (res.prs.length === 0) return '✅ No pending MAYA self-heal Pull Requests.';
+    const lines = ['🛠️ *Pending MAYA Self-Heal PRs (Awaiting Approval):*'];
+    res.prs.forEach((p) => lines.push(`• *PR #${p.number}* — ${p.title}\n  ${p.url}`));
+    lines.push('\nReply *MERGE PR <number>* to deploy live, or *CLOSE PR <number>* to reject.');
+    return lines.join('\n');
+  }
+
+  const healMatch = text.match(/^(?:heal|fix)\s+(server\/[^\s]+\.js)(?:\s+([\s\S]+))?$/i);
+  if (healMatch && healMatch[1]) {
+    const targetFile = healMatch[1].trim();
+    const issue = (healMatch[2] || '').trim();
+    const res = await diagnoseAndProposeFix({
+      targetFile,
+      errorSummary: issue,
+      requestedBy: 'Pankaj Ji (WhatsApp)',
+    });
+    if (!res.ok) return `⚠️ Self-heal failed: ${res.error}`;
+    return [
+      `🛠️ *MAYA Self-Heal PR #${res.prNumber} Opened!*`,
+      `*File:* ${res.targetFile}`,
+      `*Diagnosis:* ${res.diagnosis}`,
+      `*Fix:* ${res.summary}`,
+      `*Review PR:* ${res.prUrl}`,
+      '',
+      `Reply *MERGE PR ${res.prNumber}* to deploy live, or *CLOSE PR ${res.prNumber}* to discard.`,
+    ].join('\n');
+  }
+
+  const mergeMatch = text.match(/^merge\s+pr\s+#?(\d+)$/i);
+  if (mergeMatch && mergeMatch[1]) {
+    const res = await mergeSelfHealPR(Number(mergeMatch[1]), { approvedBy: 'Pankaj Ji (WhatsApp)' });
+    if (!res.ok) return `⚠️ Could not merge PR #${mergeMatch[1]}: ${res.error}`;
+    return `🚀 *PR #${res.prNumber} Merged into main!* Vercel is auto-deploying your live fix now.\n${res.prUrl}`;
+  }
+
+  const closeMatch = text.match(/^(?:close|reject)\s+pr\s+#?(\d+)$/i);
+  if (closeMatch && closeMatch[1]) {
+    const res = await closeSelfHealPR(Number(closeMatch[1]), { reason: 'Rejected by Pankaj Ji via WhatsApp' });
+    if (!res.ok) return `⚠️ Could not close PR #${closeMatch[1]}: ${res.error}`;
+    return `🗑️ *PR #${res.prNumber} Closed.* No changes were deployed.`;
+  }
+
   // Default Owner Help Menu
   return [
     '👋 *MAYA Boss Mode Active (No Dashboard Needed)*',
@@ -219,6 +288,9 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
     '• *MARK <Name> CONVERTED* — Update CRM & dashboard live',
     '• *REMEMBER: <rule>* — Save permanent business/chat rule',
     '• *LESSONS* — See what MAYA learned from past chat mistakes',
+    '• *ERRORS* / *PRS* — Check live errors & self-heal Pull Requests',
+    '• *HEAL server/services/<file>.js <issue>* — Open a safe GitHub fix PR',
+    '• *MERGE PR <num>* / *CLOSE PR <num>* — Approve or reject a fix PR',
     '• *STOP ALL* / *RESUME ALL* — Emergency kill-switch',
   ].join('\n');
 }

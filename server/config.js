@@ -73,6 +73,12 @@ export const config = {
   adMinAgeHours: Number(process.env.AD_MIN_AGE_HOURS) || 72,
   adMaxCostPerBooking: Number(process.env.AD_MAX_COST_PER_BOOKING) || 80,
   adCooldownHours: Number(process.env.AD_COOLDOWN_HOURS) || 24,
+  githubToken: (process.env.GITHUB_TOKEN || '').trim(),
+  githubRepo: (process.env.GITHUB_REPO || 'sakbhaji/maya').trim(),
+  githubBaseBranch: (process.env.GITHUB_BASE_BRANCH || 'main').trim(),
+  vercelToken: (process.env.VERCEL_TOKEN || '').trim(),
+  vercelProjectId: (process.env.VERCEL_PROJECT_ID || '').trim(),
+  vercelTeamId: (process.env.VERCEL_TEAM_ID || '').trim(),
 };
 
 export const isSupabaseConfigured = Boolean(
@@ -128,4 +134,12 @@ export const isManyChatConfigured = Boolean(
 
 export const isSerpApiConfigured = Boolean(
   config.serpapiApiKey && !config.serpapiApiKey.includes('your-serpapi')
+);
+
+export const isGitHubConfigured = Boolean(
+  config.githubToken && !config.githubToken.includes('your-github')
+);
+
+export const isVercelConfigured = Boolean(
+  config.vercelToken && config.vercelProjectId && !config.vercelToken.includes('your-vercel')
 );
