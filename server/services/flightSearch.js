@@ -65,34 +65,85 @@ export async function searchCheapestFlights({
     return { ...cached.data, cached: true };
   }
 
-  const params = new URLSearchParams({
-    engine: 'google_flights',
-    departure_id: depCode,
-    arrival_id: arrCode,
-    outbound_date: outDate,
-    type: retDate ? '1' : '2', // 1 = Round trip, 2 = One way
-    adults: String(pax),
-    currency: curr,
-    hl: 'en',
-    api_key: config.serpapiApiKey,
-  });
-  if (retDate) params.set('return_date', retDate);
+  const apiKey = config.serpapiApiKey;
+  const looksLikeSerpApiHex = /^[a-f0-9]{64}$/i.test(apiKey);
+
+  const buildSerpApiUrl = () => {
+    const p = new URLSearchParams({
+      engine: 'google_flights',
+      departure_id: depCode,
+      arrival_id: arrCode,
+      outbound_date: outDate,
+      type: retDate ? '1' : '2', // 1 = Round trip, 2 = One way
+      adults: String(pax),
+      currency: curr,
+      hl: 'en',
+      api_key: apiKey,
+    });
+    if (retDate) p.set('return_date', retDate);
+    return `https://serpapi.com/search.json?${p.toString()}`;
+  };
+
+  const buildSearchApiUrl = () => {
+    const p = new URLSearchParams({
+      engine: 'google_flights',
+      departure_id: depCode,
+      arrival_id: arrCode,
+      outbound_date: outDate,
+      flight_type: retDate ? 'round_trip' : 'one_way',
+      adults: String(pax),
+      currency: curr,
+      hl: 'en',
+      api_key: apiKey,
+    });
+    if (retDate) p.set('return_date', retDate);
+    return `https://www.searchapi.io/api/v1/search?${p.toString()}`;
+  };
+
+  const providers = looksLikeSerpApiHex
+    ? [
+        { name: 'serpapi', url: buildSerpApiUrl() },
+        { name: 'searchapi', url: buildSearchApiUrl() },
+      ]
+    : [
+        { name: 'searchapi', url: buildSearchApiUrl() },
+        { name: 'serpapi', url: buildSerpApiUrl() },
+      ];
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FLIGHT_TIMEOUT_MS);
 
   try {
-    const res = await fetchFn(`https://serpapi.com/search.json?${params.toString()}`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || json.error) {
+    let json = {};
+    let lastError = 'Flight search failed';
+    let usedProvider = providers[0].name;
+
+    for (const provider of providers) {
+      const res = await fetchFn(provider.url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && !body.error) {
+        json = body;
+        usedProvider = provider.name;
+        lastError = '';
+        break;
+      }
+      lastError = body.error || `${provider.name} HTTP ${res.status}`;
+      // Only retry alternate provider on auth/key errors
+      if (!/invalid api key|unauthorized|api_key/i.test(String(lastError)) && res.status !== 401 && res.status !== 403) {
+        break;
+      }
+    }
+
+    if (lastError) {
       return {
         ok: false,
         cached: false,
-        error: json.error || `SerpApi HTTP ${res.status}`,
+        provider: usedProvider,
+        error: lastError,
         options: [],
       };
     }
