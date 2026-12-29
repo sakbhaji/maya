@@ -14,55 +14,72 @@ import { listTriggerRuns } from './triggerClient.js';
 const META_TIMEOUT_MS = 8000;
 
 export function resolveDateRange(range = '30d', fromParam = '', toParam = '') {
+  // Anchor "Today" to Canada (America/Toronto) business day, not UTC server time
+  const tz = process.env.AGENCY_TIMEZONE || 'America/Toronto';
   const now = new Date();
-  const endOfToday = new Date(now);
-  endOfToday.setHours(23, 59, 59, 999);
+  const fmtInTz = (d) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d); // YYYY-MM-DD
 
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
+  const todayYmd = fmtInTz(now);
+  const shiftDays = (ymd, deltaDays) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+    return dt.toISOString().slice(0, 10);
+  };
 
-  let start = new Date(startOfToday);
-  let end = new Date(endOfToday);
+  let sinceDate = todayYmd;
+  let untilDate = todayYmd;
   let label = 'Last 30 Days';
 
   if (range === 'today') {
-    label = 'Today';
+    sinceDate = todayYmd;
+    untilDate = todayYmd;
+    label = `Today (${todayYmd})`;
   } else if (range === 'yesterday') {
-    start.setDate(start.getDate() - 1);
-    end = new Date(start);
-    end.setHours(23, 59, 59, 999);
-    label = 'Yesterday';
+    const yest = shiftDays(todayYmd, -1);
+    sinceDate = yest;
+    untilDate = yest;
+    label = `Yesterday (${yest})`;
   } else if (range === '7d') {
-    start.setDate(start.getDate() - 6);
+    sinceDate = shiftDays(todayYmd, -6);
+    untilDate = todayYmd;
     label = 'Last 7 Days';
   } else if (range === 'custom' && fromParam && toParam) {
-    const parsedFrom = new Date(`${fromParam}T00:00:00`);
-    const parsedTo = new Date(`${toParam}T23:59:59.999`);
-    if (!Number.isNaN(parsedFrom.getTime()) && !Number.isNaN(parsedTo.getTime()) && parsedFrom <= parsedTo) {
-      start = parsedFrom;
-      end = parsedTo;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(fromParam) && /^\d{4}-\d{2}-\d{2}$/.test(toParam) && fromParam <= toParam) {
+      sinceDate = fromParam;
+      untilDate = toParam;
       label = `${fromParam} to ${toParam}`;
     } else {
-      start.setDate(start.getDate() - 29);
+      sinceDate = shiftDays(todayYmd, -29);
+      untilDate = todayYmd;
       label = 'Last 30 Days';
     }
   } else {
-    start.setDate(start.getDate() - 29);
+    sinceDate = shiftDays(todayYmd, -29);
+    untilDate = todayYmd;
     label = 'Last 30 Days';
   }
 
-  const fmtDate = (d) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const startIso = new Date(`${sinceDate}T00:00:00-05:00`).toISOString();
+  const endIso = new Date(`${untilDate}T23:59:59.999-05:00`).toISOString();
+  const todayStartIso = new Date(`${todayYmd}T00:00:00-05:00`).toISOString();
+  const todayEndIso = new Date(`${todayYmd}T23:59:59.999-05:00`).toISOString();
 
   return {
     range,
     label,
-    startIso: start.toISOString(),
-    endIso: end.toISOString(),
-    sinceDate: fmtDate(start),
-    untilDate: fmtDate(end),
-    todayStartIso: startOfToday.toISOString(),
-    todayEndIso: endOfToday.toISOString(),
+    timezone: tz,
+    startIso,
+    endIso,
+    sinceDate,
+    untilDate,
+    todayStartIso,
+    todayEndIso,
   };
 }
 
@@ -712,7 +729,8 @@ async function loadCommandCentreCache(cacheKey) {
       .eq('cache_key', cacheKey)
       .maybeSingle();
     if (!error && data?.snapshot_json) return data;
-    if (cacheKey !== 'latest') {
+    // CRITICAL: Only allow 'latest' fallback for the default 30d view — NEVER return 30d cache for 'today', 'yesterday', or '7d'!
+    if (cacheKey === 'range_30d') {
       const { data: latest, error: latestErr } = await supabase
         .from('command_centre_cache')
         .select('snapshot_json, synced_at')

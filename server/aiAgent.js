@@ -10,7 +10,8 @@ import {
 } from './services/googleWorkspace.js';
 import { generateCampaignDraft, publishApprovedCampaignDraft } from './services/campaignStudio.js';
 import { createInvoice, sendInvoice } from './services/invoiceService.js';
-import { getCommandCentreData } from './services/commandCentre.js';
+import { getCommandCentreData, resolveDateRange } from './services/commandCentre.js';
+import { getActiveChatLessonsBlock } from './services/mayaMemory.js';
 import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 
@@ -53,7 +54,14 @@ You HAVE direct live backend tools for:
 - For promotional/unnecessary emails, simply report the count calmly, e.g.: *"Aapke paas 35 promotional/unnecessary emails hain — kya main unhe delete kar doon?"*
 - Only delete or bulk-clean emails after explicit client approval (\`approvedByClient: true\`).
 
-## 4. Safety, Honesty & Approval Gates
+## 4. Strict Date Accuracy, Honesty & Zero-Hallucination Rules (CRITICAL)
+- **TODAY vs ALL-TIME / 7D / 30D**:
+  - When user asks for **"aaj" / "today"**, ALWAYS pass \`range: "today"\` (for Meta Ads & Business Summary) and \`date_range: "today"\` (for \`search_leads\`).
+  - ALWAYS state the exact date window returned by the tool (e.g., *"Aaj (2026-12-29)"* vs *"Last 7 Days"* vs *"Last 30 Days"* vs *"All-Time CRM"*). NEVER present 7d, 30d, or all-time totals as "aaj ka (today)".
+  - If today's count is **0**, clearly say *"Aaj 0 aaye hain"* and optionally mention the all-time count separately — NEVER lie or mix all-time rows into today's list.
+- **CRM LEADS vs SOCIAL MESSAGES**:
+  - Never confuse total FB/IG comments & DM messages with unique CRM leads in Supabase.
+  - NEVER invent filler lines like *"Baaki 9 leads standard ad form submissions hain"* — only report exact records returned by Supabase!
 - NEVER invent numbers, emails, calendar events, ad spend, or bookings. Use real tool outputs only. If a service is disconnected or pending, state that honestly.
 - Always require explicit confirmation before:
   - Deleting or bulk-cleaning emails or files
@@ -367,12 +375,17 @@ const SUPABASE_TOOLS = [
     type: 'function',
     function: {
       name: 'search_leads',
-      description: 'Read and filter Facebook, WhatsApp, and other leads from Supabase.',
+      description: 'Read and filter Facebook, WhatsApp, Instagram, and other leads from Supabase CRM with exact Today vs All-Time date filtering.',
       parameters: {
         type: 'object',
         properties: {
           search: { type: 'string' },
           source: { type: 'string', enum: ['All', 'Facebook', 'WhatsApp', 'Instagram', 'Referral', 'Walk-in', 'Website'] },
+          date_range: {
+            type: 'string',
+            enum: ['today', 'yesterday', '7d', '30d', 'all'],
+            description: 'ALWAYS pass "today" when user asks for aaj/today leads, "yesterday" for kal, or "all" for all-time CRM leads.',
+          },
           temperature: { type: 'string', enum: ['All', 'Hot', 'Warm', 'Cold'] },
           status: { type: 'string', enum: ['All', 'New', 'Contacted', 'Quoted', 'Converted', 'Lost'] },
           service_interest: { type: 'string', enum: ['All', 'Flight', 'Visa', 'Hotel', 'Holiday Package'] },
@@ -493,10 +506,15 @@ async function executeTool(name, args = {}, context = {}) {
       };
     }
     case 'get_meta_ads_performance': {
-      const cc = await getCommandCentreData({ range: args.range || '30d' });
+      const requestedRange = args.range || '30d';
+      const mode = requestedRange === 'today' || requestedRange === 'yesterday' ? 'live' : 'cached';
+      const cc = await getCommandCentreData({ range: requestedRange, mode });
       return {
         data: {
-          dateRange: cc.dateRange?.label || args.range || '30d',
+          dateRange: cc.dateRange?.label || requestedRange,
+          sinceDate: cc.dateRange?.sinceDate,
+          untilDate: cc.dateRange?.untilDate,
+          fromCache: Boolean(cc.cacheMeta?.fromSupabaseCache),
           status: cc.ads?.status,
           summary: cc.ads?.summary,
           campaigns: (cc.ads?.campaigns || []).slice(0, 10),
@@ -505,24 +523,31 @@ async function executeTool(name, args = {}, context = {}) {
           platforms: cc.ads?.demographics?.platforms || [],
           recommendations: cc.ads?.recommendations || [],
         },
-        badge: { tool: name, type: 'read', summary: `Read live Meta Ads (${cc.dateRange?.label || '30d'})` },
+        badge: { tool: name, type: 'read', summary: `Read live Meta Ads (${cc.dateRange?.label || requestedRange})` },
       };
     }
     case 'get_business_command_summary': {
+      const requestedRange = args.range || 'today';
+      const mode = requestedRange === 'today' || requestedRange === 'yesterday' ? 'live' : 'cached';
       const [cc, gw] = await Promise.all([
-        getCommandCentreData({ range: args.range || '7d' }).catch((e) => ({ error: e.message })),
+        getCommandCentreData({ range: requestedRange, mode }).catch((e) => ({ error: e.message })),
         getGoogleWorkspaceOverview().catch((e) => ({ connected: false, error: e.message })),
       ]);
       return {
         data: {
+          dateRangeLabel: cc.dateRange?.label || requestedRange,
+          sinceDate: cc.dateRange?.sinceDate,
+          untilDate: cc.dateRange?.untilDate,
+          note: 'All metrics below strictly reflect dateRangeLabel only. CRM leads count and Social messages/comments count are separate metrics — never confuse them.',
           overview: cc.overview,
           metaAds: {
+            dateRangeLabel: cc.dateRange?.label || requestedRange,
             status: cc.ads?.status,
             summary: cc.ads?.summary,
             campaigns: (cc.ads?.campaigns || []).slice(0, 6),
             topRegions: (cc.ads?.demographics?.regions || []).slice(0, 5),
           },
-          communication: cc.communication,
+          socialMessagesAndCommentsInWindow: cc.communication,
           googleWorkspace: gw.connected
             ? {
                 account: gw.activeAccount?.email,
@@ -535,7 +560,11 @@ async function executeTool(name, args = {}, context = {}) {
               }
             : { connected: false, message: gw.message || gw.error },
         },
-        badge: { tool: name, type: 'read', summary: 'Built full JARVIS business briefing' },
+        badge: {
+          tool: name,
+          type: 'read',
+          summary: `Built full JARVIS business briefing (${cc.dateRange?.label || requestedRange})`,
+        },
       };
     }
     case 'reply_all_pending_social': {
@@ -733,10 +762,34 @@ async function executeTool(name, args = {}, context = {}) {
       };
     }
     case 'search_leads': {
-      const rows = await db.listLeads({ ...args, limit: args.limit || 20 });
+      const requestedRange = String(args.date_range || 'all').toLowerCase();
+      const allRows = await db.listLeads({ ...args, limit: Math.max(Number(args.limit) || 20, 100) });
+      let rows = allRows;
+      let dateRangeLabel = 'All Time';
+      if (['today', 'yesterday', '7d', '30d'].includes(requestedRange)) {
+        const dr = resolveDateRange(requestedRange);
+        dateRangeLabel = dr.label;
+        const startMs = new Date(dr.startIso).getTime();
+        const endMs = new Date(dr.endIso).getTime();
+        rows = allRows.filter((l) => {
+          const t = new Date(l.created_at).getTime();
+          return !Number.isNaN(t) && t >= startMs && t <= endMs;
+        });
+      }
+      const sliced = rows.slice(0, args.limit || 20);
       return {
-        data: rows,
-        badge: { tool: name, type: 'read', summary: `Read ${rows.length} lead(s) from Supabase` },
+        data: {
+          dateRange: dateRangeLabel,
+          sourceFilter: args.source || 'All',
+          matchingLeadsCount: rows.length,
+          allTimeLeadsCountForSameFilter: allRows.length,
+          leads: sliced,
+        },
+        badge: {
+          tool: name,
+          type: 'read',
+          summary: `Read ${rows.length} lead(s) from Supabase (${dateRangeLabel})`,
+        },
       };
     }
     case 'create_lead': {
@@ -872,8 +925,12 @@ async function discoverMetaModel() {
 
 async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
   const fullUserText = userMessage + buildAttachmentPromptSuffix(attachments);
-  const { promptSection } = await buildDynamicSkillPrompt(userMessage);
-  const dynamicSystemPrompt = SYSTEM_PROMPT + promptSection;
+  const [{ promptSection }, lessonsBlock] = await Promise.all([
+    buildDynamicSkillPrompt(userMessage),
+    getActiveChatLessonsBlock().catch(() => ''),
+  ]);
+  const todayInfo = resolveDateRange('today');
+  const dynamicSystemPrompt = `${SYSTEM_PROMPT}\n\nCURRENT DATE CONTEXT: Today is ${todayInfo.sinceDate} (${todayInfo.timezone}).${promptSection}${lessonsBlock}`;
   const imageAttachments = attachments.filter(
     (a) => String(a.mimeType || '').startsWith('image/') && String(a.dataUrl || '').startsWith('data:image/')
   );
@@ -1017,8 +1074,12 @@ async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
 }
 
 async function runGeminiFallbackAgent(historyMessages, userMessage, attachments = []) {
-  const { promptSection } = await buildDynamicSkillPrompt(userMessage);
-  const dynamicSystemPrompt = SYSTEM_PROMPT + promptSection;
+  const [{ promptSection }, lessonsBlock] = await Promise.all([
+    buildDynamicSkillPrompt(userMessage),
+    getActiveChatLessonsBlock().catch(() => ''),
+  ]);
+  const todayInfo = resolveDateRange('today');
+  const dynamicSystemPrompt = `${SYSTEM_PROMPT}\n\nCURRENT DATE CONTEXT: Today is ${todayInfo.sinceDate} (${todayInfo.timezone}).${promptSection}${lessonsBlock}`;
   const userParts = [{ text: userMessage + buildAttachmentPromptSuffix(attachments) }];
   for (const att of attachments.slice(0, 3)) {
     if (
