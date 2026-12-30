@@ -14,7 +14,7 @@ import { getCommandCentreData, resolveDateRange } from './services/commandCentre
 import { getActiveChatLessonsBlock, writeMemory } from './services/mayaMemory.js';
 import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
-import { getActiveOwnerAlertNumber, sendOwnerLeadAlert } from './services/socialLeadCapture.js';
+import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppHello } from './services/socialLeadCapture.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -521,6 +521,24 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'send_whatsapp_client_message',
+      description:
+        'Send a REAL approved WhatsApp greeting/enquiry template (enquiry_thank_you) to a customer who has actually shared their phone number. ALWAYS verify the customer phone via search_leads first; NEVER call with a made-up or missing phone number.',
+      parameters: {
+        type: 'object',
+        required: ['client_name', 'phone'],
+        properties: {
+          client_name: { type: 'string', description: 'Real customer name' },
+          phone: { type: 'string', description: 'Verified real customer phone number with country code' },
+          route: { type: 'string', description: 'Route or destination e.g. YVR -> DEL' },
+          service_interest: { type: 'string', description: 'Flight, Visa, Hotel, or Holiday Package' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'set_owner_alert_whatsapp',
       description:
         'Save or update the active destination WhatsApp number where all future Facebook & Instagram lead alerts are automatically routed (persisted live in Supabase system_config).',
@@ -932,6 +950,24 @@ async function executeTool(name, args = {}, context = {}) {
           summary: res.sent
             ? `Sent WhatsApp alert to ${res.toPhone} (${res.status})`
             : `WhatsApp alert failed (${res.reason || res.status})`,
+        },
+      };
+    }
+    case 'send_whatsapp_client_message': {
+      const res = await sendWhatsAppHello({
+        clientName: args.client_name || 'there',
+        phone: args.phone || '',
+        route: args.route || '',
+        serviceInterest: args.service_interest || 'Flight',
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: res.sent
+            ? `Sent WhatsApp greeting to ${args.client_name} (${args.phone})`
+            : `Client WhatsApp status: ${res.status}${res.reason ? ` (${res.reason})` : ''}`,
         },
       };
     }
