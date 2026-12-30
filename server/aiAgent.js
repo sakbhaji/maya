@@ -472,6 +472,21 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'search_past_maya_chats',
+      description:
+        'Search or list past saved MAYA chat conversations stored in Supabase across all previous sessions. Use whenever the user asks about earlier discussions, past decisions, quotes, or previous chats.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Optional keyword, client name, or topic to search across past MAYA chats (leave empty to get most recent past messages)' },
+          limit: { type: 'number', description: 'Max matching messages to return (default 15, max 30)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_web',
       description:
         'Search the live internet via Google Search for up-to-date public travel info, visa rules, exchange rates, airline baggage policies, or weather.',
@@ -833,6 +848,17 @@ async function executeTool(name, args = {}, context = {}) {
       return {
         data,
         badge: { tool: name, type: 'write', summary: `Scheduled ${payload.channel} follow-up: ${payload.client_name}` },
+      };
+    }
+    case 'search_past_maya_chats': {
+      const matches = await db.searchPastChatMessages(args.query || '', args.limit || 15);
+      return {
+        data: { query: args.query || '(recent)', count: matches.length, messages: matches },
+        badge: {
+          tool: name,
+          type: 'read',
+          summary: `Searched past MAYA chats (${matches.length} match${matches.length === 1 ? '' : 'es'})`,
+        },
       };
     }
     case 'search_web': {

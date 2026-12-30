@@ -4,12 +4,11 @@ import { TopNav } from './components/TopNav';
 import { SideRail } from './components/SideRail';
 import { AIChatView } from './components/AIChatView';
 import { InboxView } from './components/InboxView';
-import { DashboardView } from './components/DashboardView';
+import { OverviewView } from './components/OverviewView';
 import { BookingsView } from './components/BookingsView';
 import { LeadsView } from './components/LeadsView';
 import { FollowUpsView } from './components/FollowUpsView';
-import { AppsView } from './components/AppsView';
-import { HelpView } from './components/HelpView';
+import { TechnicalView } from './components/TechnicalView';
 import { SainikCallerView } from './components/SainikCallerView';
 
 export default function App() {
@@ -17,12 +16,28 @@ export default function App() {
     return <SainikCallerView />;
   }
 
+  // Dashboard Home Page is dedicated to MAYA
   const [activeTab, setActiveTab] = useState('chat');
+  const [theme, setTheme] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return window.localStorage.getItem('maya_theme') || 'dark';
+    }
+    return 'dark';
+  });
   const [status, setStatus] = useState(null);
   const [dashboard, setDashboard] = useState(null);
   const [loadingDash, setLoadingDash] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingAIPrompt, setPendingAIPrompt] = useState('');
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem('maya_theme', theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   const fetchAll = useCallback(async () => {
     setRefreshing(true);
@@ -47,15 +62,19 @@ export default function App() {
     setActiveTab('chat');
   };
 
+  const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+
   return (
-    <div className="min-h-screen luxury-backdrop text-zinc-100 p-3 sm:p-5">
-      <div className="max-w-[1520px] mx-auto rounded-[32px] border border-white/[0.08] bg-[#060A08]/80 shadow-[0_30px_100px_-20px_rgba(0,0,0,0.95)] p-3 sm:p-5 backdrop-blur-2xl">
+    <div className="min-h-screen luxury-backdrop text-zinc-100 p-2.5 sm:p-4 transition-colors duration-300">
+      <div className="max-w-[1520px] mx-auto rounded-[28px] app-shell p-3 sm:p-5 backdrop-blur-2xl">
         <TopNav
           activeTab={activeTab}
           onSelectTab={setActiveTab}
           status={status}
           onRefresh={fetchAll}
           refreshing={refreshing}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
 
         <div className="flex gap-3 sm:gap-4">
@@ -70,26 +89,33 @@ export default function App() {
                 onDataMutated={fetchAll}
               />
             )}
-            {activeTab === 'inbox' && (
-              <InboxView onDataMutated={fetchAll} onAskAI={handleAskAI} />
-            )}
             {activeTab === 'dashboard' && (
-              <DashboardView
+              <OverviewView
                 data={dashboard}
                 loading={loadingDash}
                 onAskAI={handleAskAI}
                 onNavigate={setActiveTab}
               />
             )}
-            {activeTab === 'bookings' && (
-              <BookingsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
+            {activeTab === 'inbox' && (
+              <InboxView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
             {activeTab === 'leads' && (
               <LeadsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
             {activeTab === 'followups' && <FollowUpsView onAskAI={handleAskAI} />}
-            {activeTab === 'apps' && <AppsView />}
-            {activeTab === 'help' && <HelpView status={status} />}
+            {activeTab === 'bookings' && (
+              <BookingsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
+            )}
+            {activeTab === 'technical' && (
+              <TechnicalView
+                dashboard={dashboard}
+                loadingDash={loadingDash}
+                status={status}
+                onAskAI={handleAskAI}
+                onNavigate={setActiveTab}
+              />
+            )}
           </main>
         </div>
       </div>

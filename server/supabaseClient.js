@@ -810,4 +810,51 @@ export const db = {
     if (s) s.updated_at = new Date().toISOString();
     return msg;
   },
+
+  async searchPastChatMessages(query = '', limit = 20) {
+    const cap = Math.max(1, Math.min(40, Number(limit) || 20));
+    const q = String(query || '').trim();
+    if (supabase) {
+      const [{ data: sessions }, msgRes] = await Promise.all([
+        supabase.from('chat_sessions').select('id, title, updated_at').order('updated_at', { ascending: false }).limit(60),
+        q
+          ? supabase
+              .from('chat_messages')
+              .select('id, session_id, role, content, created_at')
+              .ilike('content', `%${q.replace(/[%_]/g, '')}%`)
+              .order('created_at', { ascending: false })
+              .limit(cap)
+          : supabase
+              .from('chat_messages')
+              .select('id, session_id, role, content, created_at')
+              .order('created_at', { ascending: false })
+              .limit(cap),
+      ]);
+      if (msgRes.error) throw new Error(msgRes.error.message);
+      const titleById = new Map((sessions || []).map((s) => [s.id, s.title]));
+      return (msgRes.data || []).map((m) => ({
+        session_id: m.session_id,
+        session_title: titleById.get(m.session_id) || 'Saved Chat',
+        role: m.role,
+        content: String(m.content || '').slice(0, 600),
+        created_at: m.created_at,
+      }));
+    }
+    const all = [];
+    for (const s of demoStore.chat_sessions) {
+      for (const m of demoStore.chat_messages[s.id] || []) {
+        if (!q || String(m.content || '').toLowerCase().includes(q.toLowerCase())) {
+          all.push({
+            session_id: s.id,
+            session_title: s.title,
+            role: m.role,
+            content: String(m.content || '').slice(0, 600),
+            created_at: m.created_at,
+          });
+        }
+      }
+    }
+    all.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    return all.slice(0, cap);
+  },
 };
