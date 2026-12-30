@@ -1,7 +1,7 @@
 import express from 'express';
-import { config, isWhatsAppConfigured } from '../config.js';
+import { config, isManyChatConfigured, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
-import { sendMetaReply } from '../services/metaAutoReply.js';
+import { isSelfActor, sendMetaReply } from '../services/metaAutoReply.js';
 import { formatRouteWithIata } from '../services/socialLeadCapture.js';
 
 const router = express.Router();
@@ -15,6 +15,7 @@ function parseNotesToMessages(notesText, fallbackChannel = 'instagram', fallback
 
   const messages = [];
   let senderId = '';
+  let metaSenderId = '';
 
   lines.forEach((line, idx) => {
     const m = line.match(/^\[([^\]]+)\]\s*\[([^\]]+)\]\s*(.*)$/);
@@ -35,6 +36,12 @@ function parseNotesToMessages(notesText, fallbackChannel = 'instagram', fallback
     const tsRaw = String(m[1] || '').trim();
     const tag = String(m[2] || '').trim();
     let body = String(m[3] || '').trim();
+
+    const metaSidMatch = body.match(/^\[meta_sid:([^\]]+)\]\s*/i);
+    if (metaSidMatch) {
+      metaSenderId = String(metaSidMatch[1]).trim();
+      body = body.slice(metaSidMatch[0].length).trim();
+    }
 
     const sidMatch = body.match(/^\[sid:([^\]]+)\]\s*/i);
     if (sidMatch) {
@@ -70,7 +77,7 @@ function parseNotesToMessages(notesText, fallbackChannel = 'instagram', fallback
     });
   });
 
-  return { messages, senderId };
+  return { messages, senderId: metaSenderId || senderId };
 }
 
 function normalizeChannel(source = '') {
@@ -84,6 +91,156 @@ function normalizeChannel(source = '') {
 function phoneTail10(phone = '') {
   const digits = String(phone || '').replace(/\D/g, '');
   return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeMatchText(str = '') {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function compactMatchText(str = '') {
+  return normalizeMatchText(str).replace(/\s+/g, '');
+}
+
+async function fetchGraphConversations(endpoint, token) {
+  if (!token) return [];
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${endpoint.replace(/^\/+/, '')}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const data = await res.json().catch(() => ({}));
+    return Array.isArray(data?.data) ? data.data : [];
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolves the real Meta Graph API recipient ID (IGSID for Instagram, PSID for Facebook Messenger)
+ * when a conversation was originally ingested via ManyChat (which stores ManyChat's internal subscriber_id).
+ */
+async function resolveMetaRecipientId({ platform, clientName = '', recentInboundTexts = [] }) {
+  const pageId = String(config.metaFacebookPageId || '').trim();
+  const igAccountId = String(config.metaInstagramAccountId || '').trim();
+  const pageToken = config.metaPageAccessToken;
+  const igToken = config.instagramAccessToken || pageToken;
+
+  let conversations = [];
+  if (platform === 'instagram') {
+    const fields = 'id,updated_time,participants{id,name,username},messages.limit(6){id,from,message,created_time}';
+    if (pageId && (pageToken || igToken)) {
+      conversations = await fetchGraphConversations(
+        `${encodeURIComponent(pageId)}/conversations?platform=instagram&fields=${fields}&limit=30`,
+        pageToken || igToken
+      );
+    }
+    if (conversations.length === 0 && igAccountId && igToken) {
+      conversations = await fetchGraphConversations(
+        `${encodeURIComponent(igAccountId)}/conversations?platform=instagram&fields=${fields}&limit=30`,
+        igToken
+      );
+    }
+  } else if (platform === 'facebook') {
+    const fields = 'id,updated_time,participants{id,name},messages.limit(6){id,from,message,created_time}';
+    if (pageId && pageToken) {
+      conversations = await fetchGraphConversations(
+        `${encodeURIComponent(pageId)}/conversations?platform=messenger&fields=${fields}&limit=30`,
+        pageToken
+      );
+    }
+  }
+
+  if (conversations.length === 0) return null;
+
+  const targetNorm = normalizeMatchText(clientName);
+  const targetCompact = compactMatchText(clientName);
+  const targetTokens = targetNorm.split(' ').filter((w) => w.length >= 3);
+  const inboundNorms = (recentInboundTexts || [])
+    .map((t) => normalizeMatchText(t))
+    .filter((t) => t.length >= 3);
+
+  let bestId = null;
+  let bestScore = 0;
+
+  for (const conv of conversations) {
+    // Collect candidate non-self participants from participants list and recent inbound messages
+    const candidates = new Map();
+    for (const p of conv.participants?.data || []) {
+      const pid = String(p?.id || '').trim();
+      if (!pid || isSelfActor(pid, p?.username || p?.name || '')) continue;
+      candidates.set(pid, {
+        id: pid,
+        names: [p?.name, p?.username].filter(Boolean),
+      });
+    }
+    for (const msg of conv.messages?.data || []) {
+      const fid = String(msg?.from?.id || '').trim();
+      if (!fid || isSelfActor(fid, msg?.from?.username || msg?.from?.name || '')) continue;
+      const existing = candidates.get(fid) || { id: fid, names: [] };
+      if (msg?.from?.name) existing.names.push(msg.from.name);
+      if (msg?.from?.username) existing.names.push(msg.from.username);
+      candidates.set(fid, existing);
+    }
+
+    if (candidates.size === 0) continue;
+
+    // Score message overlap with recent inbound messages on this lead
+    let msgScore = 0;
+    const convMsgs = (conv.messages?.data || [])
+      .filter((m) => !isSelfActor(m?.from?.id, m?.from?.username || m?.from?.name || ''))
+      .map((m) => normalizeMatchText(m?.message || ''))
+      .filter(Boolean);
+
+    for (const leadMsg of inboundNorms) {
+      if (convMsgs.some((cm) => cm === leadMsg || (leadMsg.length >= 6 && (cm.includes(leadMsg) || leadMsg.includes(cm))))) {
+        msgScore = Math.max(msgScore, 90);
+      }
+    }
+
+    for (const cand of candidates.values()) {
+      let nameScore = 0;
+      for (const rawName of cand.names) {
+        const cNorm = normalizeMatchText(rawName);
+        const cCompact = compactMatchText(rawName);
+        if (!cNorm) continue;
+        if (targetNorm && (cNorm === targetNorm || cCompact === targetCompact)) {
+          nameScore = Math.max(nameScore, 100);
+        } else if (
+          targetCompact.length >= 5 &&
+          cCompact.length >= 5 &&
+          (cCompact.includes(targetCompact) || targetCompact.includes(cCompact))
+        ) {
+          nameScore = Math.max(nameScore, 75);
+        } else if (targetTokens.length > 0) {
+          const overlap = targetTokens.filter((tok) => cNorm.includes(tok)).length;
+          if (overlap >= 2) nameScore = Math.max(nameScore, 65);
+          else if (overlap === 1 && targetTokens[0].length >= 5 && cNorm.includes(targetTokens[0])) {
+            nameScore = Math.max(nameScore, 50);
+          }
+        }
+      }
+
+      const total = nameScore + msgScore;
+      if (total > bestScore) {
+        bestScore = total;
+        bestId = cand.id;
+      }
+    }
+  }
+
+  return bestScore >= 60 ? bestId : null;
 }
 
 // GET /api/inbox/conversations — Unified ManyChat-style Inbox (Instagram + Facebook + WhatsApp)
@@ -316,33 +473,112 @@ router.post('/reply', async (req, res) => {
     }
 
     if (targetChannel === 'instagram' || targetChannel === 'facebook') {
-      if (!senderId) {
+      const metaChannel = targetChannel === 'instagram' ? 'ig_dm' : 'fb_dm';
+      let existingLeadNotes = '';
+      if (supabase && leadId) {
+        const { data: existing } = await supabase.from('leads').select('notes, client_name').eq('id', leadId).maybeSingle();
+        existingLeadNotes = existing?.notes || '';
+      }
+
+      const trySendMeta = async (idToUse) =>
+        sendMetaReply(
+          {
+            platform: targetChannel,
+            channel: metaChannel,
+            senderId: String(idToUse),
+          },
+          cleanText
+        );
+
+      let graphResp = null;
+      let usedSenderId = senderId ? String(senderId).trim() : '';
+      let resolvedViaLookup = false;
+      let primaryErr = null;
+
+      if (usedSenderId) {
+        try {
+          graphResp = await trySendMeta(usedSenderId);
+        } catch (err) {
+          primaryErr = err;
+        }
+      }
+
+      // If senderId was missing OR was a ManyChat subscriber ID (Meta Graph returns code 100 "requested user cannot be found"),
+      // auto-resolve the real Meta IGSID / PSID from the live Meta Conversations API by participant name/username or recent message.
+      const isUserNotFound =
+        !usedSenderId ||
+        primaryErr?.graphCode === 100 ||
+        /cannot be found|invalid user|no matching user|\(code 100\)/i.test(String(primaryErr?.message || ''));
+
+      if (!graphResp && isUserNotFound) {
+        const parsedNotes = parseNotesToMessages(existingLeadNotes, targetChannel);
+        const recentInboundTexts = parsedNotes.messages
+          .filter((m) => m.direction === 'in')
+          .slice(-4)
+          .map((m) => m.text);
+
+        const resolvedId = await resolveMetaRecipientId({
+          platform: targetChannel,
+          clientName: clientName || '',
+          recentInboundTexts,
+        });
+
+        if (resolvedId && resolvedId !== usedSenderId) {
+          graphResp = await trySendMeta(resolvedId);
+          usedSenderId = resolvedId;
+          resolvedViaLookup = true;
+        }
+      }
+
+      // Optional fallback: ManyChat Outbound API if MANYCHAT_API_KEY is configured
+      if (!graphResp && isManyChatConfigured && senderId) {
+        const mcRes = await fetch('https://api.manychat.com/fb/sending/sendContent', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.manychatApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            subscriber_id: String(senderId),
+            data: {
+              version: 'v2',
+              content: {
+                ...(targetChannel === 'instagram' ? { type: 'instagram' } : {}),
+                messages: [{ type: 'text', text: cleanText.slice(0, 2000) }],
+              },
+            },
+          }),
+        });
+        const mcData = await mcRes.json().catch(() => ({}));
+        if (mcRes.ok && mcData?.status !== 'error') {
+          graphResp = mcData;
+        }
+      }
+
+      if (!graphResp) {
+        const errDetail = primaryErr?.message || 'Could not match this contact to an active Meta DM conversation.';
         return res.status(400).json({
           ok: false,
-          error: 'No Meta sender ID found for this thread. Reply directly in ManyChat or switch to WhatsApp.',
+          error: `${errDetail} (Tip: This contact's ID came from ManyChat — make sure they messaged within the last 24 hours, or reply via WhatsApp.)`,
         });
       }
 
-      const metaChannel = targetChannel === 'instagram' ? 'ig_dm' : 'fb_dm';
-      const graphResp = await sendMetaReply(
-        {
-          platform: targetChannel,
-          channel: metaChannel,
-          senderId: String(senderId),
-        },
-        cleanText
-      );
-
-      // Append outbound team reply to lead notes so it shows immediately in Inbox
+      // Append outbound team reply to lead notes (and cache [meta_sid:...] when resolved so future replies are instant)
       if (supabase && leadId) {
-        const { data: existing } = await supabase.from('leads').select('notes').eq('id', leadId).maybeSingle();
         const tag = targetChannel === 'instagram' ? 'AGENT IG DM' : 'AGENT FB DM';
-        const line = `[${nowIso}] [${tag}] ${cleanText}`;
-        const nextNotes = existing?.notes ? `${existing.notes}\n${line}` : line;
+        const sidPrefix = resolvedViaLookup && usedSenderId ? `[meta_sid:${usedSenderId}] ` : '';
+        const line = `[${nowIso}] [${tag}] ${sidPrefix}${cleanText}`;
+        const nextNotes = existingLeadNotes ? `${existingLeadNotes}\n${line}` : line;
         await supabase.from('leads').update({ notes: nextNotes }).eq('id', leadId);
       }
 
-      return res.json({ ok: true, channel: targetChannel, sentAt: nowIso, result: graphResp });
+      return res.json({
+        ok: true,
+        channel: targetChannel,
+        sentAt: nowIso,
+        resolvedSenderId: resolvedViaLookup ? usedSenderId : undefined,
+        result: graphResp,
+      });
     }
 
     return res.status(400).json({ ok: false, error: `Unsupported channel: ${targetChannel}` });
