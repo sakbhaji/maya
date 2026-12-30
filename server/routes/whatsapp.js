@@ -3,7 +3,7 @@ import { config, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.js';
 import { isEmergencyStopped } from '../services/mayaPolicy.js';
-import { handleOwnerWhatsAppCommand, isOwnerWhatsApp } from '../services/ownerBossMode.js';
+import { getOwnerProfile, handleOwnerWhatsAppCommand, isOwnerWhatsApp } from '../services/ownerBossMode.js';
 import { extractTravelDetails } from '../services/socialLeadCapture.js';
 
 const router = express.Router();
@@ -130,9 +130,12 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
           }
         }
 
-        // 1b. Owner WhatsApp Boss Mode (Pankaj Ji can control MAYA directly from WhatsApp)
+        // 1b. Owner WhatsApp Mode (Pankaj Ji +1 416-827-4163 & Avadh Ji +91 8878933778 — full MAYA JARVIS chat, NEVER customer bot)
         if (isOwnerWhatsApp(fromPhone)) {
-          const bossReply = await handleOwnerWhatsAppCommand(textBody);
+          const owner = getOwnerProfile(fromPhone);
+          const ownerLabel = `${owner?.name || 'Owner'} (Owner)`;
+          const ownerHistory = await loadWhatsAppHistory(fromPhone, 10);
+          const bossReply = await handleOwnerWhatsAppCommand(textBody, { fromPhone, history: ownerHistory });
           if (isWhatsAppConfigured || typeof deps.sendFn === 'function') {
             const sent = typeof deps.sendFn === 'function'
               ? await deps.sendFn(fromPhone, bossReply)
@@ -143,7 +146,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
                   {
                     wa_message_id: msgId || null,
                     phone_number: `+${fromPhone}`,
-                    client_name: 'Owner (Boss Mode)',
+                    client_name: ownerLabel,
                     direction: 'Inbound',
                     message_text: textBody,
                     replied_by_maya: false,
@@ -152,7 +155,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
                   {
                     wa_message_id: sent?.messages?.[0]?.id || null,
                     phone_number: `+${fromPhone}`,
-                    client_name: 'Owner (Boss Mode)',
+                    client_name: ownerLabel,
                     direction: 'Outbound',
                     message_text: bossReply,
                     replied_by_maya: true,
@@ -164,7 +167,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
               }
             }
           }
-          results.push({ msgId, to: fromPhone, status: 'owner_command', replyText: bossReply });
+          results.push({ msgId, to: fromPhone, status: 'owner_command', owner: owner?.name, replyText: bossReply });
           continue;
         }
 

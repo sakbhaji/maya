@@ -1,3 +1,4 @@
+import { runAIAssistant } from '../aiAgent.js';
 import { config } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { getCommandCentreData, updateMetaCampaignStatus } from './commandCentre.js';
@@ -13,29 +14,63 @@ import {
 } from './mayaSelfHeal.js';
 import { formatRouteWithIata } from './socialLeadCapture.js';
 
-export function isOwnerWhatsApp(phoneDigits = '') {
+const KNOWN_OWNER_PROFILES = [
+  { tail10: '4168274163', name: 'Pankaj Ji', role: 'Primary Business Owner (Guruji Travel)', phone: '+14168274163' },
+  { tail10: '8878933778', name: 'Avadh Ji', role: 'Co-Owner / Admin (Guruji Travel)', phone: '+918878933778' },
+];
+
+export function getOwnerProfile(phoneDigits = '') {
   const cleanFrom = String(phoneDigits || '').replace(/\D/g, '').slice(-10);
-  const cleanOwner = String(config.ownerWhatsAppNumber || '').replace(/\D/g, '').slice(-10);
-  return Boolean(cleanFrom && cleanOwner && cleanFrom === cleanOwner);
+  if (!cleanFrom || cleanFrom.length < 10) return null;
+
+  const known = KNOWN_OWNER_PROFILES.find((p) => p.tail10 === cleanFrom);
+  if (known) return known;
+
+  const configuredList = Array.isArray(config.ownerWhatsAppNumbers)
+    ? config.ownerWhatsAppNumbers
+    : [config.ownerWhatsAppNumber];
+
+  for (const num of configuredList) {
+    const tail = String(num || '').replace(/\D/g, '').slice(-10);
+    if (tail && tail === cleanFrom) {
+      return {
+        tail10: cleanFrom,
+        name: 'Pankaj Ji',
+        role: 'Owner (Guruji Travel)',
+        phone: num,
+      };
+    }
+  }
+  return null;
+}
+
+export function isOwnerWhatsApp(phoneDigits = '') {
+  return Boolean(getOwnerProfile(phoneDigits));
 }
 
 /**
- * WhatsApp-First "Boss Mode" for Pankaj Ji (+1 416-827-4163).
- * Allows operating MAYA, checking live leads/ads/flights, saving permanent rules,
- * fixing CRM/dashboard data, and toggling emergency stop — without opening the dashboard.
+ * WhatsApp-First MAYA Owner / Boss Mode for:
+ * - Pankaj Ji (+1 416-827-4163)
+ * - Avadh Ji (+91 8878933778)
+ *
+ * Fast deterministic shortcuts run instantly; all natural conversational messages
+ * route directly to full MAYA / JARVIS AI (never the customer travel bot).
  */
-export async function handleOwnerWhatsAppCommand(rawText = '') {
+export async function handleOwnerWhatsAppCommand(rawText = '', context = {}) {
   const text = String(rawText || '').trim();
   const lower = text.toLowerCase();
+  const owner = getOwnerProfile(context.fromPhone) || KNOWN_OWNER_PROFILES[0];
+  const actorLabel = `${owner.name} (WhatsApp)`;
+  const history = Array.isArray(context.history) ? context.history : [];
 
   // 1. Emergency Stop / Resume
   if (/^(stop\s*all|emergency\s*stop|pause\s*maya)$/i.test(text)) {
-    await setEmergencyStop(true, 'Pankaj Ji (WhatsApp)', 'Owner WhatsApp STOP ALL');
-    return '🛑 *Emergency Stop ACTIVATED.* All automated outbound actions and ad mutations are frozen until you reply *RESUME ALL*.';
+    await setEmergencyStop(true, actorLabel, 'Owner WhatsApp STOP ALL');
+    return `🛑 *Emergency Stop ACTIVATED* (${owner.name}). All automated outbound actions and ad mutations are frozen until you reply *RESUME ALL*.`;
   }
   if (/^(resume\s*all|start\s*maya|unpause\s*maya)$/i.test(text)) {
-    await setEmergencyStop(false, 'Pankaj Ji (WhatsApp)', 'Owner WhatsApp RESUME ALL');
-    return '✅ *MAYA Resumed.* Normal autonomous operations and alerts are active again.';
+    await setEmergencyStop(false, actorLabel, 'Owner WhatsApp RESUME ALL');
+    return `✅ *MAYA Resumed* (${owner.name}). Normal autonomous operations and alerts are active again.`;
   }
 
   // 2. Save Verified Owner Rule ("REMEMBER: ..." or "RULE: ...")
@@ -46,11 +81,11 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
       category: 'procedural',
       scope: 'owner_rule',
       text: ruleText,
-      source: 'Pankaj Ji (WhatsApp)',
+      source: actorLabel,
       importance: 95,
       verified: true,
     });
-    return `🧠 *Verified Rule Saved:*\n"${ruleText}"\n\nI will follow this across all future client chats and decisions.`;
+    return `🧠 *Verified Rule Saved:*\n"${ruleText}"\n\nI will follow this across all future client chats and decisions, ${owner.name}.`;
   }
 
   // 3. View Learned Chat Lessons & Owner Rules
@@ -74,8 +109,7 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
     return parts.join('\n');
   }
 
-  // 4. Live Cheapest Flight Search via SerpApi Google Flights
-  // Examples: "FLIGHT YVR DEL 2027-02-15 2027-03-01" or "check flight vancouver to delhi"
+  // 4. Live Cheapest Flight Search via SearchApi / SerpApi Google Flights
   const flightCmd = text.match(/^(?:flight|flights|fare|check\s+flight)\s+(.+)$/i);
   if (flightCmd && flightCmd[1]) {
     const body = flightCmd[1].trim();
@@ -114,8 +148,8 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
     return lines.join('\n');
   }
 
-  // 5. Latest Hot Leads (with IATA airport codes)
-  if (/^(leads|hot\s*leads|enquiries|today|brief|status)$/i.test(text) || /\b(latest\s+leads|hot\s+leads|aaj\s+ki\s+leads)\b/i.test(lower)) {
+  // 5. Quick Leads Shortcut
+  if (/^(leads|hot\s*leads|enquiries|brief|status)$/i.test(text)) {
     if (!supabase) return '⚠️ Supabase CRM is not connected.';
     const { data: leads } = await supabase
       .from('leads')
@@ -123,7 +157,7 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
       .order('created_at', { ascending: false })
       .limit(8);
     const stop = await isEmergencyStopped();
-    const lines = [`📊 *MAYA Executive Brief* ${stop.on ? '🛑 (PAUSED)' : '🟢 (LIVE)'}`];
+    const lines = [`📊 *MAYA Executive Brief (${owner.name})* ${stop.on ? '🛑 (PAUSED)' : '🟢 (LIVE)'}`];
     if (!leads || leads.length === 0) {
       lines.push('No recent leads found.');
     } else {
@@ -135,11 +169,10 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
         lines.push(`${i + 1}. *${l.client_name}* (${l.source}) — ${route}${month}${contact} [${l.status}]`);
       });
     }
-    lines.push('\nCommands: *FLIGHT YVR DEL 2027-02-15* • *ADS* • *REMEMBER: <rule>* • *LESSONS* • *STOP ALL*');
     return lines.join('\n');
   }
 
-  // 6. Meta Ads Audit (with deterministic Evidence Gate)
+  // 6. Meta Ads Audit Shortcut
   if (/^(ads|meta\s*ads|campaigns|ad\s*status)$/i.test(text)) {
     const data = await getCommandCentreData({ range: '7d', mode: 'cached' });
     const campaigns = data?.ads?.campaigns || [];
@@ -177,8 +210,8 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
       await writeMemory({
         category: 'decision',
         scope: 'business',
-        text: `Paused Meta campaign ${campaignId} per owner WhatsApp instruction.`,
-        source: 'Pankaj Ji (WhatsApp)',
+        text: `Paused Meta campaign ${campaignId} per ${actorLabel} instruction.`,
+        source: actorLabel,
         importance: 80,
         verified: true,
       });
@@ -188,7 +221,7 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
     }
   }
 
-  // 8. Self-Healing Dashboard Fixes (Mark lead converted / Clear failed logs / Live Sync)
+  // 8. Quick CRM Status Update & Sync
   const convertMatch = text.match(/^(?:mark|set|convert)\s+(.+?)\s+(?:as\s+)?(converted|quoted|closed|contacted)$/i);
   if (convertMatch && supabase) {
     const nameQuery = convertMatch[1].trim();
@@ -249,7 +282,7 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
     const res = await diagnoseAndProposeFix({
       targetFile,
       errorSummary: issue,
-      requestedBy: 'Pankaj Ji (WhatsApp)',
+      requestedBy: actorLabel,
     });
     if (!res.ok) return `⚠️ Self-heal failed: ${res.error}`;
     return [
@@ -265,32 +298,43 @@ export async function handleOwnerWhatsAppCommand(rawText = '') {
 
   const mergeMatch = text.match(/^merge\s+pr\s+#?(\d+)$/i);
   if (mergeMatch && mergeMatch[1]) {
-    const res = await mergeSelfHealPR(Number(mergeMatch[1]), { approvedBy: 'Pankaj Ji (WhatsApp)' });
+    const res = await mergeSelfHealPR(Number(mergeMatch[1]), { approvedBy: actorLabel });
     if (!res.ok) return `⚠️ Could not merge PR #${mergeMatch[1]}: ${res.error}`;
     return `🚀 *PR #${res.prNumber} Merged into main!* Vercel is auto-deploying your live fix now.\n${res.prUrl}`;
   }
 
   const closeMatch = text.match(/^(?:close|reject)\s+pr\s+#?(\d+)$/i);
   if (closeMatch && closeMatch[1]) {
-    const res = await closeSelfHealPR(Number(closeMatch[1]), { reason: 'Rejected by Pankaj Ji via WhatsApp' });
+    const res = await closeSelfHealPR(Number(closeMatch[1]), { reason: `Rejected by ${actorLabel}` });
     if (!res.ok) return `⚠️ Could not close PR #${closeMatch[1]}: ${res.error}`;
     return `🗑️ *PR #${res.prNumber} Closed.* No changes were deployed.`;
   }
 
-  // Default Owner Help Menu
-  return [
-    '👋 *MAYA Boss Mode Active (No Dashboard Needed)*',
-    'Reply with any command:',
-    '• *LEADS* — Latest enquiries with IATA codes',
-    '• *FLIGHT YVR DEL 2027-02-15* — Live cheapest airline & price (Google Flights)',
-    '• *ADS* — Meta Ads audit & pause recommendations',
-    '• *PAUSE AD <id>* — Pause a campaign immediately',
-    '• *MARK <Name> CONVERTED* — Update CRM & dashboard live',
-    '• *REMEMBER: <rule>* — Save permanent business/chat rule',
-    '• *LESSONS* — See what MAYA learned from past chat mistakes',
-    '• *ERRORS* / *PRS* — Check live errors & self-heal Pull Requests',
-    '• *HEAL server/services/<file>.js <issue>* — Open a safe GitHub fix PR',
-    '• *MERGE PR <num>* / *CLOSE PR <num>* — Approve or reject a fix PR',
-    '• *STOP ALL* / *RESUME ALL* — Emergency kill-switch',
-  ].join('\n');
+  // 10. Explicit Commands Menu Shortcut
+  if (/^(help|commands|menu)$/i.test(text)) {
+    return [
+      `👋 *MAYA Owner Mode — ${owner.name}*`,
+      'You can chat with me naturally like JARVIS, or use quick shortcuts:',
+      '• *LEADS* — Latest enquiries with IATA codes',
+      '• *FLIGHT YVR DEL 2027-02-15* — Live cheapest airline & fare',
+      '• *ADS* — Meta Ads audit & pause recommendations',
+      '• *MARK <Name> CONVERTED* — Update CRM live',
+      '• *REMEMBER: <rule>* — Save permanent business rule',
+      '• *ERRORS* / *PRS* / *HEAL* — Self-healing logs & PRs',
+      '• *STOP ALL* / *RESUME ALL* — Emergency kill-switch',
+    ].join('\n');
+  }
+
+  // 11. Full Conversational MAYA / JARVIS Owner Chat (NEVER treats owner like a customer!)
+  try {
+    const ownerPrompt = `[OWNER WHATSAPP DIRECT CHAT — Speaking with ${owner.name} (${owner.role}, ${owner.phone}). Reply as MAYA, their personal JARVIS business assistant — crisp, warm, respectful, WhatsApp-friendly (no markdown links or walls of text). NEVER treat ${owner.name} like a travel customer.]\n\n${text}`;
+    const aiRes = await runAIAssistant(history, ownerPrompt, []);
+    if (aiRes?.reply) {
+      return String(aiRes.reply).trim().slice(0, 3800);
+    }
+  } catch (err) {
+    console.warn('[Owner WhatsApp MAYA AI fallback]', err.message);
+  }
+
+  return `Namaste ${owner.name}! Main MAYA bol rahi hoon. Bataiye aaj business mein kya check karna hai — leads, Meta Ads, flight fares, ya follow-ups? (Shortcuts ke liye *HELP* bhejein.)`;
 }
