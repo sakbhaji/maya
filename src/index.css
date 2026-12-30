@@ -2,182 +2,235 @@
 
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
+    --bg-canvas: #f5f5f7;
+    --bg-sidebar: #fbfbfd;
+    --bg-surface: #ffffff;
+    --bg-subtle: #f2f2f7;
+    --bg-hover: #eceef2;
+    --border-hairline: #e5e5ea;
+    --border-strong: #d2d2d7;
+    --text-primary: #1d1d1f;
+    --text-secondary: #515154;
+    --text-muted: #86868b;
+    --accent: #0071e3;
+    --accent-hover: #0077ed;
+    --accent-soft: rgba(0, 113, 227, 0.1);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 16px -6px rgba(0, 0, 0, 0.05);
+    --shadow-elevated: 0 8px 30px -10px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.04);
   }
 
-  html[data-theme="light"] {
-    color-scheme: light;
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg-canvas: #0d0d10;
+    --bg-sidebar: #131317;
+    --bg-surface: #19191f;
+    --bg-subtle: #222229;
+    --bg-hover: #2a2a33;
+    --border-hairline: #27272f;
+    --border-strong: #383842;
+    --text-primary: #f5f5f7;
+    --text-secondary: #a1a1aa;
+    --text-muted: #71717a;
+    --accent: #0a84ff;
+    --accent-hover: #3395ff;
+    --accent-soft: rgba(10, 132, 255, 0.14);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+    --shadow-elevated: 0 16px 40px -14px rgba(0, 0, 0, 0.65);
+  }
+
+  * {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #070812;
-    color: #f4f4f8;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
     overflow-x: hidden;
-    transition: background-color 0.25s ease, color 0.25s ease;
-  }
-
-  html[data-theme="light"] body {
-    background-color: #f5f7ff;
-    color: #0f172a;
+    letter-spacing: -0.011em;
+    transition: background-color 0.2s ease, color 0.2s ease;
   }
 
   h1, h2, h3, h4, .font-display {
-    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans", "Inter", sans-serif;
+    letter-spacing: -0.024em;
   }
 }
 
-/* Vibrant Minimal Aurora Canvas (Purple • Electric Blue • Pink • Mint) */
-.luxury-backdrop {
-  background:
-    radial-gradient(ellipse 58% 44% at 15% 12%, rgba(139, 92, 246, 0.20), transparent 62%),
-    radial-gradient(ellipse 48% 42% at 86% 10%, rgba(59, 130, 246, 0.16), transparent 58%),
-    radial-gradient(ellipse 44% 38% at 82% 88%, rgba(236, 72, 153, 0.12), transparent 60%),
-    radial-gradient(ellipse 48% 40% at 18% 92%, rgba(16, 185, 129, 0.13), transparent 62%),
-    linear-gradient(180deg, #090b18 0%, #060711 100%);
+.mac-canvas {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
 }
 
-html[data-theme="light"] .luxury-backdrop {
-  background:
-    radial-gradient(ellipse 58% 45% at 12% 10%, rgba(139, 92, 246, 0.14), transparent 60%),
-    radial-gradient(ellipse 50% 42% at 88% 8%, rgba(59, 130, 246, 0.13), transparent 58%),
-    radial-gradient(ellipse 45% 38% at 85% 90%, rgba(236, 72, 153, 0.10), transparent 60%),
-    radial-gradient(ellipse 50% 40% at 15% 92%, rgba(16, 185, 129, 0.11), transparent 62%),
-    linear-gradient(180deg, #f8faff 0%, #f1f5fe 100%);
+.mac-sidebar {
+  background-color: var(--bg-sidebar);
+  border-right: 1px solid var(--border-hairline);
 }
 
-.app-shell {
-  background: rgba(10, 12, 24, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 30px 90px -24px rgba(0, 0, 0, 0.85);
+.mac-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
 }
 
-html[data-theme="light"] .app-shell {
-  background: rgba(255, 255, 255, 0.78);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow: 0 24px 70px -24px rgba(79, 70, 229, 0.14);
+.mac-surface-elevated {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-elevated);
 }
 
-.glass-panel {
-  background: linear-gradient(165deg, rgba(19, 22, 40, 0.80) 0%, rgba(11, 13, 26, 0.90) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(22px);
-  box-shadow:
-    0 24px 60px -24px rgba(0, 0, 0, 0.75),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+.mac-subtle {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
 }
 
-html[data-theme="light"] .glass-panel {
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.92) 0%, rgba(248, 250, 255, 0.88) 100%);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow:
-    0 18px 45px -22px rgba(79, 70, 229, 0.12),
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.9);
+.mac-input {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.mac-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.mac-btn-primary {
+  background-color: var(--accent);
+  color: #ffffff !important;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+
+.mac-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.mac-btn-secondary {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.mac-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Harmonize legacy sub-views (CRM, Bookings, Follow-ups, Technical) into clean macOS surfaces */
+.glass-panel,
 .glass-card {
-  background: linear-gradient(155deg, rgba(24, 28, 50, 0.70) 0%, rgba(13, 16, 30, 0.85) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(16px);
-  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
-}
-
-html[data-theme="light"] .glass-card {
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: none;
 }
 
 .glass-card-hover {
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .glass-card-hover:hover {
-  border-color: rgba(139, 92, 246, 0.42);
-  transform: translateY(-1px);
-  box-shadow: 0 14px 32px -14px rgba(139, 92, 246, 0.25);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-elevated);
 }
 
 .emerald-glow-border,
 .accent-glow-border {
-  border: 1px solid rgba(139, 92, 246, 0.50);
-  box-shadow: 0 0 24px -6px rgba(139, 92, 246, 0.38), inset 0 0 16px -8px rgba(59, 130, 246, 0.28);
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-html[data-theme="light"] .emerald-glow-border,
-html[data-theme="light"] .accent-glow-border {
-  border: 1px solid rgba(124, 58, 237, 0.35);
-  box-shadow: 0 8px 20px -8px rgba(124, 58, 237, 0.22);
+/* Clean Light-Mode readability bridge for legacy dark-first views (Leads, Bookings, FollowUps, Command Centre) */
+html:not([data-theme="dark"]) .text-white {
+  color: #1d1d1f;
 }
-
-/* Light-mode text legibility helpers for existing dark-first sub-views */
-html[data-theme="light"] .text-white {
-  color: #0f172a;
+html:not([data-theme="dark"]) .text-zinc-100,
+html:not([data-theme="dark"]) .text-zinc-200 {
+  color: #1d1d1f;
 }
-html[data-theme="light"] .text-zinc-100,
-html[data-theme="light"] .text-zinc-200 {
-  color: #1e293b;
+html:not([data-theme="dark"]) .text-zinc-300 {
+  color: #424245;
 }
-html[data-theme="light"] .text-zinc-300 {
-  color: #334155;
+html:not([data-theme="dark"]) .text-zinc-400 {
+  color: #6e6e73;
 }
-html[data-theme="light"] .text-zinc-400 {
-  color: #475569;
+html:not([data-theme="dark"]) .text-zinc-500 {
+  color: #86868b;
 }
-html[data-theme="light"] .text-zinc-500 {
-  color: #64748b;
+html:not([data-theme="dark"]) .text-lime-300,
+html:not([data-theme="dark"]) .text-lime-200,
+html:not([data-theme="dark"]) .text-emerald-300,
+html:not([data-theme="dark"]) .text-emerald-200 {
+  color: #0071e3;
 }
-html[data-theme="light"] .preserve-white {
+html:not([data-theme="dark"]) .bg-black\/40,
+html:not([data-theme="dark"]) .bg-black\/50,
+html:not([data-theme="dark"]) .bg-black\/30,
+html:not([data-theme="dark"]) .bg-black\/25,
+html:not([data-theme="dark"]) .bg-\[\#09100C\]\/90,
+html:not([data-theme="dark"]) .bg-\[\#09120D\],
+html:not([data-theme="dark"]) .bg-\[\#0A150F\],
+html:not([data-theme="dark"]) .bg-\[\#0B120E\],
+html:not([data-theme="dark"]) .bg-\[\#0C1510\]\/90,
+html:not([data-theme="dark"]) .bg-\[\#070C09\]\/80,
+html:not([data-theme="dark"]) .bg-emerald-950\/70,
+html:not([data-theme="dark"]) .bg-emerald-950\/55,
+html:not([data-theme="dark"]) .bg-emerald-950\/85 {
+  background-color: #f2f2f7 !important;
+  color: #1d1d1f !important;
+}
+html:not([data-theme="dark"]) .border-white\/\[0\.06\],
+html:not([data-theme="dark"]) .border-white\/\[0\.07\],
+html:not([data-theme="dark"]) .border-white\/\[0\.08\],
+html:not([data-theme="dark"]) .border-white\/\[0\.09\],
+html:not([data-theme="dark"]) .border-white\/\[0\.1\],
+html:not([data-theme="dark"]) .border-white\/10 {
+  border-color: #e5e5ea !important;
+}
+html:not([data-theme="dark"]) .bg-white\/\[0\.02\],
+html:not([data-theme="dark"]) .bg-white\/\[0\.03\],
+html:not([data-theme="dark"]) .bg-white\/\[0\.04\],
+html:not([data-theme="dark"]) .bg-white\/\[0\.05\],
+html:not([data-theme="dark"]) .bg-white\/\[0\.06\] {
+  background-color: #f5f5f7 !important;
+}
+html:not([data-theme="dark"]) .preserve-white {
   color: #ffffff !important;
 }
 
-@keyframes spinSlow {
+/* Subtle Apple-Intelligence Orb Breathing */
+@keyframes macOrbBreathe {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.045); opacity: 1; }
+}
+
+@keyframes macOrbRotate {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
-@keyframes spinReverse {
-  from { transform: rotate(360deg); }
-  to { transform: rotate(0deg); }
+.mac-orb-breathe {
+  animation: macOrbBreathe 4.2s ease-in-out infinite;
 }
 
-@keyframes pulseSoft {
-  0%, 100% { opacity: 0.75; transform: scale(1); }
-  50% { opacity: 1; transform: scale(1.07); }
+.mac-orb-rotate {
+  animation: macOrbRotate 14s linear infinite;
 }
 
-@keyframes orbFloat {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-5px); }
+.mac-orb-rotate-fast {
+  animation: macOrbRotate 2.8s linear infinite;
 }
 
-.animate-orb-spin {
-  animation: spinSlow 10s linear infinite;
-}
-
-.animate-orb-spin-rev {
-  animation: spinReverse 14s linear infinite;
-}
-
-.animate-orb-pulse {
-  animation: pulseSoft 3.6s ease-in-out infinite;
-}
-
-.animate-orb-float {
-  animation: orbFloat 4.2s ease-in-out infinite;
-}
-
-@keyframes signalPulse {
-  0%, 100% { opacity: 0.35; transform: scaleY(0.42); }
-  50% { opacity: 1; transform: scaleY(1); }
-}
-
-.signal-bar-1 { animation: signalPulse 1.1s ease-in-out infinite; }
-.signal-bar-2 { animation: signalPulse 1.1s ease-in-out 0.18s infinite; }
-.signal-bar-3 { animation: signalPulse 1.1s ease-in-out 0.36s infinite; }
-.signal-bar-4 { animation: signalPulse 1.1s ease-in-out 0.54s infinite; }
-
-/* Custom Sleek Scrollbar */
+/* Clean Minimal Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -188,10 +241,10 @@ html[data-theme="light"] .preserve-white {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(139, 92, 246, 0.28);
+  background: rgba(134, 134, 139, 0.3);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 92, 246, 0.5);
+  background: rgba(134, 134, 139, 0.5);
 }

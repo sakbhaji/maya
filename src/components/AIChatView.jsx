@@ -1,20 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CalendarClock,
   FileSpreadsheet,
   FileText,
-  Flame,
-  Megaphone,
+  History,
   MessageSquare,
   Mic,
   Paperclip,
   Plus,
   Search,
   Send,
-  Sparkles,
   Square,
   Trash2,
-  TrendingUp,
   Volume2,
   VolumeX,
   X,
@@ -24,27 +20,19 @@ import { GlowingOrb } from './GlowingOrb';
 
 const QUICK_PROMPTS = [
   {
-    icon: TrendingUp,
-    label: "Today's Business Report",
-    color: 'text-violet-400',
+    label: "Today's business report",
     prompt: "Maya, give me today's Guruji Travel business report — leads, Meta Ads spend, Gmail, and Calendar.",
   },
   {
-    icon: Flame,
-    label: 'Show Hot Leads',
-    color: 'text-pink-400',
+    label: 'Show hot leads',
     prompt: 'Maya, show me all hot leads in our CRM right now with their route and status.',
   },
   {
-    icon: Megaphone,
-    label: 'Meta Ads Performance',
-    color: 'text-blue-400',
+    label: 'Meta Ads performance',
     prompt: 'Maya, what is our Facebook & Instagram advertising performance today vs last 7 days?',
   },
   {
-    icon: CalendarClock,
-    label: 'Pending Follow-ups',
-    color: 'text-emerald-400',
+    label: 'Pending follow-ups',
     prompt: 'Maya, which customers need follow-ups right now?',
   },
 ];
@@ -54,9 +42,9 @@ const ACCEPTED_FILE_TYPES =
 
 function getGreeting() {
   const hour = new Date().getHours();
-  if (hour < 12) return 'Good Morning';
-  if (hour < 17) return 'Good Afternoon';
-  return 'Good Evening';
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
 }
 
 function groupSessions(sessions) {
@@ -74,7 +62,7 @@ function groupSessions(sessions) {
   return groups;
 }
 
-function renderFormattedText(text) {
+function renderFormattedText(text, isUser = false) {
   const lines = String(text || '').split('\n');
   return lines.map((line, i) => {
     const trimmed = line.trim();
@@ -88,14 +76,19 @@ function renderFormattedText(text) {
       .map((part, j) => {
         if (part.startsWith('**') && part.endsWith('**')) {
           return (
-            <strong key={j} className="font-semibold text-white">
+            <strong key={j} className={isUser ? 'font-semibold text-white' : 'font-semibold text-[var(--text-primary)]'}>
               {part.slice(2, -2)}
             </strong>
           );
         }
         if (part.startsWith('`') && part.endsWith('`')) {
           return (
-            <code key={j} className="px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 text-xs">
+            <code
+              key={j}
+              className={`px-1.5 py-0.5 rounded text-[12px] ${
+                isUser ? 'bg-white/20 text-white' : 'bg-[var(--bg-subtle)] text-[var(--text-primary)]'
+              }`}
+            >
               {part.slice(1, -1)}
             </code>
           );
@@ -108,7 +101,7 @@ function renderFormattedText(text) {
               href={mdLink[2]}
               target="_blank"
               rel="noreferrer"
-              className="text-blue-400 underline hover:text-blue-300 break-all"
+              className={`underline break-all ${isUser ? 'text-white' : 'text-[var(--accent)]'}`}
             >
               {mdLink[1]}
             </a>
@@ -121,7 +114,7 @@ function renderFormattedText(text) {
               href={part}
               target="_blank"
               rel="noreferrer"
-              className="text-blue-400 underline hover:text-blue-300 break-all"
+              className={`underline break-all ${isUser ? 'text-white' : 'text-[var(--accent)]'}`}
             >
               {part}
             </a>
@@ -133,7 +126,11 @@ function renderFormattedText(text) {
     if (isBullet) {
       return (
         <div key={i} className="flex items-start gap-2 pl-1 my-1">
-          <span className="mt-2 w-1.5 h-1.5 rounded-full bg-gradient-to-r from-violet-400 to-emerald-400 shrink-0" />
+          <span
+            className={`mt-2 w-1.5 h-1.5 rounded-full shrink-0 ${
+              isUser ? 'bg-white/80' : 'bg-[var(--accent)]'
+            }`}
+          />
           <span className="leading-relaxed">{parts}</span>
         </div>
       );
@@ -168,6 +165,7 @@ function readFileAsText(file) {
 export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutated }) {
   const [sessions, setSessions] = useState([]);
   const [sessionSearch, setSessionSearch] = useState('');
+  const [showHistory, setShowHistory] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -199,9 +197,7 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
   useEffect(() => {
     loadSessions();
     return () => {
-      if (audioPlayerRef.current) {
-        audioPlayerRef.current.pause();
-      }
+      if (audioPlayerRef.current) audioPlayerRef.current.pause();
     };
   }, []);
 
@@ -449,20 +445,20 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
           return (
             <div
               key={att.id}
-              className="inline-flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-xl bg-violet-500/15 border border-violet-400/30 text-xs text-violet-200"
+              className="inline-flex items-center gap-2 pl-2 pr-2.5 py-1 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border-hairline)] text-xs text-[var(--text-primary)]"
             >
               {isImg ? (
-                <img src={att.dataUrl} alt={att.name} className="w-6 h-6 rounded object-cover" />
+                <img src={att.dataUrl} alt={att.name} className="w-5 h-5 rounded object-cover" />
               ) : isSheet ? (
-                <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
               ) : (
-                <FileText className="w-4 h-4 text-blue-400" />
+                <FileText className="w-3.5 h-3.5 text-[var(--accent)]" />
               )}
               <span className="max-w-[160px] truncate">{att.name}</span>
               <button
                 type="button"
                 onClick={() => removeAttachment(att.id)}
-                className="text-zinc-400 hover:text-rose-400 cursor-pointer"
+                className="text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
                 title="Remove file"
               >
                 <X className="w-3.5 h-3.5" />
@@ -485,15 +481,15 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
 
   const statusText =
     orbState === 'listening'
-      ? 'Listening...'
+      ? 'Listening'
       : orbState === 'thinking'
-      ? 'Thinking...'
+      ? 'Thinking'
       : orbState === 'speaking'
-      ? 'Speaking...'
+      ? 'Speaking'
       : 'Ready';
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-[1fr_290px] gap-4 h-[calc(100vh-112px)] min-h-[620px]">
+    <div className="flex h-[calc(100vh-52px)] lg:h-screen overflow-hidden">
       <input
         ref={fileInputRef}
         type="file"
@@ -503,122 +499,133 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
         className="hidden"
       />
 
-      {/* Center Minimal Maya Home Canvas */}
-      <section className="glass-panel rounded-[26px] relative overflow-hidden flex flex-col">
-        <div className="pointer-events-none absolute -top-24 -left-16 w-96 h-96 rounded-full bg-violet-500/15 blur-[110px]" />
-        <div className="pointer-events-none absolute bottom-0 right-10 w-80 h-80 rounded-full bg-blue-500/12 blur-[110px]" />
-
-        {/* Clean Top Bar */}
-        <div className="relative z-10 flex items-center justify-between px-6 pt-5 pb-3">
-          <div className="inline-flex items-center gap-2.5 pl-2 pr-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.09]">
+      {/* Main Serene Maya Workspace */}
+      <section className="flex-1 flex flex-col min-w-0">
+        {/* Minimal Window Header */}
+        <header className="h-14 px-6 border-b border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 backdrop-blur-md flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
             <GlowingOrb size="sm" state={orbState} />
-            <span className="text-xs font-semibold text-white tracking-wide">MAYA</span>
-            <span
-              className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                orbState === 'listening'
-                  ? 'bg-pink-500/20 text-pink-300'
-                  : orbState === 'speaking'
-                  ? 'bg-emerald-500/20 text-emerald-300'
-                  : orbState === 'thinking'
-                  ? 'bg-blue-500/20 text-blue-300'
-                  : 'bg-violet-500/20 text-violet-300'
-              }`}
-            >
+            <span className="font-display text-[14px] font-semibold text-[var(--text-primary)]">
+              Maya
+            </span>
+            <span className="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-muted)] font-medium">
               {statusText}
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (speaking) stopSpeaking();
-              setVoiceMode((v) => !v);
-            }}
-            title={voiceMode ? 'Voice Reply ON (click to mute)' : 'Voice Reply OFF (click to enable)'}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-medium border transition cursor-pointer ${
-              voiceMode
-                ? 'bg-violet-500/15 border-violet-400/35 text-violet-300'
-                : 'bg-white/[0.04] border-white/[0.09] text-zinc-400 hover:text-white'
-            }`}
-          >
-            {voiceMode ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span>{speaking ? 'Speaking' : voiceMode ? 'Voice On' : 'Voice Off'}</span>
-          </button>
-        </div>
+          <div className="flex items-center gap-2">
+            {!isEmpty && (
+              <button
+                type="button"
+                onClick={handleNewChat}
+                className="mac-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] text-[12px] font-medium cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New chat
+              </button>
+            )}
 
-        {/* Welcome Home Screen or Live Chat Thread */}
+            <button
+              type="button"
+              onClick={() => {
+                if (speaking) stopSpeaking();
+                setVoiceMode((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] text-[12px] font-medium border transition cursor-pointer ${
+                voiceMode
+                  ? 'bg-[var(--accent-soft)] border-transparent text-[var(--accent)]'
+                  : 'mac-btn-secondary text-[var(--text-muted)]'
+              }`}
+            >
+              {voiceMode ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{voiceMode ? 'Voice on' : 'Voice off'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowHistory((v) => !v)}
+              title="Toggle saved chats"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] text-[12px] font-medium border transition cursor-pointer ${
+                showHistory
+                  ? 'bg-[var(--bg-subtle)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                  : 'mac-btn-secondary text-[var(--text-secondary)]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">History</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Empty Home State vs Active Conversation */}
         {isEmpty ? (
-          <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 pb-8">
+          <div className="flex-1 flex flex-col items-center justify-center px-5 pb-12 overflow-y-auto">
             <button
               type="button"
               onClick={toggleRecording}
-              title={recording ? 'Tap to stop listening' : 'Tap Maya Orb to speak'}
-              className="mb-5 focus:outline-none cursor-pointer group"
+              title={recording ? 'Stop listening' : 'Speak to Maya'}
+              className="mb-6 focus:outline-none cursor-pointer"
             >
               <GlowingOrb size="xl" state={orbState} />
             </button>
 
-            <h1 className="font-display text-2xl sm:text-4xl font-bold text-white text-center tracking-tight">
+            <h1 className="font-display text-2xl sm:text-[32px] font-semibold text-[var(--text-primary)] text-center tracking-tight">
               {getGreeting()}, Pankaj Ji
             </h1>
-            <p className="text-sm text-zinc-400 mt-2 text-center max-w-md">
-              Ask Maya anything about leads, Meta Ads, follow-ups, or past chats — by voice or text.
+            <p className="text-[14px] text-[var(--text-muted)] mt-2 text-center max-w-md">
+              Ask about today&apos;s leads, Meta Ads, invoices, or any past conversation.
             </p>
 
-            {/* Minimal Floating Prompt Box */}
-            <div className="w-full max-w-2xl mt-7 rounded-3xl bg-white/[0.04] border border-white/[0.1] p-4 shadow-xl focus-within:border-violet-400/50 transition">
+            {/* Spotlight-style Command Box */}
+            <div className="w-full max-w-[660px] mt-8 mac-surface-elevated rounded-[18px] p-4">
               {renderAttachmentChips()}
-              <div className="flex items-start gap-2.5">
-                <Sparkles className="w-4 h-4 text-violet-400 mt-1 shrink-0" />
-                <textarea
-                  rows={2}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={
-                    recording
-                      ? 'Listening... tap mic to send to Maya'
-                      : transcribing
-                      ? 'Understanding your voice...'
-                      : 'Ask Maya anything...'
-                  }
-                  className="w-full bg-transparent text-sm text-white placeholder-zinc-500 resize-none focus:outline-none"
-                />
-              </div>
+              <textarea
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder={
+                  recording
+                    ? 'Listening... tap mic to send'
+                    : transcribing
+                    ? 'Transcribing voice...'
+                    : 'Ask Maya anything...'
+                }
+                className="w-full bg-transparent text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none focus:outline-none"
+              />
 
-              <div className="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-white/[0.07]">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={sending}
-                    title="Attach image, PDF, or spreadsheet"
-                    className="w-9 h-9 rounded-full flex items-center justify-center bg-white/[0.05] border border-white/[0.1] text-zinc-400 hover:text-violet-300 hover:border-violet-400/40 transition cursor-pointer"
-                  >
-                    <Paperclip className="w-4 h-4" />
-                  </button>
-                </div>
+              <div className="flex items-center justify-between gap-3 mt-3 pt-3 border-t border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={sending}
+                  title="Attach file"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer"
+                >
+                  <Paperclip className="w-3.5 h-3.5" />
+                  <span>Attach</span>
+                </button>
 
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={toggleRecording}
                     disabled={sending || transcribing}
-                    title={recording ? 'Stop & send voice' : 'Talk to Maya'}
-                    className={`w-10 h-10 rounded-full flex items-center justify-center border transition cursor-pointer ${
+                    title={recording ? 'Stop & send' : 'Voice input'}
+                    className={`w-9 h-9 rounded-full flex items-center justify-center border transition cursor-pointer ${
                       recording
-                        ? 'bg-pink-500/25 border-pink-400 text-pink-300 animate-pulse shadow-[0_0_24px_rgba(236,72,153,0.5)]'
-                        : 'bg-white/[0.05] border-white/[0.1] text-zinc-300 hover:text-pink-300 hover:border-pink-400/40'
+                        ? 'bg-red-500 border-red-500 text-white animate-pulse'
+                        : 'mac-btn-secondary text-[var(--text-secondary)]'
                     }`}
                   >
-                    {recording ? <Square className="w-4 h-4 fill-current" /> : <Mic className="w-4 h-4" />}
+                    {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-4 h-4" />}
                   </button>
 
                   <button
                     type="button"
                     onClick={() => handleSend()}
                     disabled={(!input.trim() && attachments.length === 0) || sending}
-                    className="w-10 h-10 rounded-full bg-gradient-to-br from-violet-500 via-blue-500 to-emerald-400 text-white preserve-white flex items-center justify-center shadow-[0_8px_24px_-6px_rgba(139,92,246,0.65)] hover:brightness-110 disabled:opacity-40 transition cursor-pointer"
+                    className="mac-btn-primary w-9 h-9 rounded-full flex items-center justify-center disabled:opacity-35 cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
                   </button>
@@ -626,214 +633,216 @@ export function AIChatView({ initialPrompt, onConsumeInitialPrompt, onDataMutate
               </div>
             </div>
 
-            {/* 4 Clean Colour-Coded Quick Command Pills */}
-            <div className="flex flex-wrap items-center justify-center gap-2 mt-5 max-w-2xl">
-              {QUICK_PROMPTS.map((q) => {
-                const Icon = q.icon;
-                return (
-                  <button
-                    key={q.label}
-                    type="button"
-                    onClick={() => handleSend(q.prompt)}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/[0.035] hover:bg-violet-500/15 border border-white/[0.08] hover:border-violet-400/40 text-xs font-medium text-zinc-300 hover:text-white transition cursor-pointer"
-                  >
-                    <Icon className={`w-3.5 h-3.5 ${q.color}`} />
-                    {q.label}
-                  </button>
-                );
-              })}
+            {/* 4 Clean Understated Suggestions */}
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-5 max-w-[660px]">
+              {QUICK_PROMPTS.map((q) => (
+                <button
+                  key={q.label}
+                  type="button"
+                  onClick={() => handleSend(q.prompt)}
+                  className="mac-btn-secondary px-3.5 py-1.5 rounded-full text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {q.label}
+                </button>
+              ))}
             </div>
 
             {error && (
-              <div className="mt-4 px-4 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
+              <div className="mt-4 px-4 py-2 rounded-lg bg-red-500/10 text-xs text-red-600">
                 {error}
               </div>
             )}
           </div>
         ) : (
           <>
-            <div ref={scrollRef} className="relative z-10 flex-1 overflow-y-auto px-6 py-4 space-y-4">
-              {messages.map((msg) => {
-                const isUser = msg.role === 'user';
-                return (
-                  <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
-                    <div
-                      className={`group relative max-w-[85%] sm:max-w-[76%] rounded-2xl px-4 py-3 text-sm ${
-                        isUser
-                          ? 'bg-gradient-to-br from-violet-600/85 to-blue-600/85 text-white preserve-white shadow-md'
-                          : 'bg-white/[0.04] border border-white/[0.08] text-zinc-200'
-                      }`}
-                    >
-                      <div className="space-y-1">{renderFormattedText(msg.content)}</div>
-                      {!isUser && Array.isArray(msg.actions_json) && msg.actions_json.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 mt-2.5 pt-2 border-t border-white/[0.07]">
-                          {msg.actions_json.map((a, idx) => (
-                            <span
-                              key={idx}
-                              className="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/25 text-violet-300"
-                            >
-                              {a.summary || a.tool}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                      {!isUser && (
-                        <button
-                          type="button"
-                          onClick={() => (speaking ? stopSpeaking() : playVoiceReply(msg.content))}
-                          title="Listen to Maya"
-                          className="mt-2 inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-emerald-400 transition cursor-pointer"
-                        >
-                          <Volume2 className="w-3.5 h-3.5" />
-                          <span>Listen</span>
-                        </button>
-                      )}
+            <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+              <div className="max-w-[780px] mx-auto space-y-5">
+                {messages.map((msg) => {
+                  const isUser = msg.role === 'user';
+                  return (
+                    <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                      <div
+                        className={`max-w-[85%] sm:max-w-[78%] rounded-[16px] px-4 py-3 text-[13.5px] ${
+                          isUser
+                            ? 'bg-[var(--accent)] text-white preserve-white'
+                            : 'mac-surface text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <div className="space-y-1">{renderFormattedText(msg.content, isUser)}</div>
+                        {!isUser && Array.isArray(msg.actions_json) && msg.actions_json.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-3 pt-2.5 border-t border-[var(--border-hairline)]">
+                            {msg.actions_json.map((a, idx) => (
+                              <span
+                                key={idx}
+                                className="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                              >
+                                {a.summary || a.tool}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {!isUser && (
+                          <button
+                            type="button"
+                            onClick={() => (speaking ? stopSpeaking() : playVoiceReply(msg.content))}
+                            className="mt-2 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] transition cursor-pointer"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Listen</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {(sending || transcribing) && (
+                  <div className="flex justify-start">
+                    <div className="mac-surface inline-flex items-center gap-2.5 px-4 py-2.5 rounded-[14px]">
+                      <GlowingOrb size="sm" state="thinking" />
+                      <span className="text-[12.5px] text-[var(--text-muted)]">Thinking...</span>
                     </div>
                   </div>
-                );
-              })}
+                )}
 
-              {(sending || transcribing) && (
-                <div className="flex justify-start">
-                  <div className="inline-flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-white/[0.04] border border-violet-400/25">
-                    <GlowingOrb size="sm" state="thinking" />
-                    <span className="text-xs text-zinc-400">Maya is thinking...</span>
+                {error && (
+                  <div className="px-4 py-2.5 rounded-lg bg-red-500/10 text-xs text-red-600">
+                    {error}
                   </div>
-                </div>
-              )}
-
-              {error && (
-                <div className="px-4 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400">
-                  {error}
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
-            {/* Bottom Input Bar */}
-            <div className="relative z-10 p-4 border-t border-white/[0.07]">
-              {renderAttachmentChips()}
-              <div className="flex items-end gap-2.5 rounded-2xl bg-white/[0.04] border border-white/[0.1] px-3.5 py-2 focus-within:border-violet-400/50 transition">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={sending}
-                  title="Attach file"
-                  className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-violet-300 transition cursor-pointer shrink-0"
-                >
-                  <Paperclip className="w-4 h-4" />
-                </button>
-                <textarea
-                  rows={1}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={recording ? 'Listening...' : 'Ask Maya anything...'}
-                  className="flex-1 bg-transparent text-sm text-white placeholder-zinc-500 resize-none focus:outline-none py-1.5 max-h-32"
-                />
-                <button
-                  type="button"
-                  onClick={toggleRecording}
-                  disabled={sending || transcribing}
-                  title={recording ? 'Stop & send' : 'Talk to Maya'}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center border transition cursor-pointer shrink-0 ${
-                    recording
-                      ? 'bg-pink-500/25 border-pink-400 text-pink-300 animate-pulse'
-                      : 'bg-white/[0.05] border-white/[0.1] text-zinc-300 hover:text-pink-300'
-                  }`}
-                >
-                  {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSend()}
-                  disabled={(!input.trim() && attachments.length === 0) || sending}
-                  className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500 via-blue-500 to-emerald-400 text-white preserve-white flex items-center justify-center shadow-md hover:brightness-110 disabled:opacity-40 transition cursor-pointer shrink-0"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
+            {/* Bottom Composer */}
+            <div className="px-4 sm:px-8 py-4 border-t border-[var(--border-hairline)] bg-[var(--bg-surface)]/80 backdrop-blur-md">
+              <div className="max-w-[780px] mx-auto">
+                {renderAttachmentChips()}
+                <div className="mac-input flex items-end gap-2 rounded-[14px] px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={sending}
+                    title="Attach file"
+                    className="w-8 h-8 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-subtle)] transition cursor-pointer shrink-0"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
+                  <textarea
+                    rows={1}
+                    value={input}
+                    onChange={(e) => setInput(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    placeholder={recording ? 'Listening...' : 'Message Maya...'}
+                    className="flex-1 bg-transparent text-[13.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] resize-none focus:outline-none py-1 max-h-32"
+                  />
+                  <button
+                    type="button"
+                    onClick={toggleRecording}
+                    disabled={sending || transcribing}
+                    title={recording ? 'Stop & send' : 'Voice input'}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      recording
+                        ? 'bg-red-500 text-white animate-pulse'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                    }`}
+                  >
+                    {recording ? <Square className="w-3.5 h-3.5 fill-current" /> : <Mic className="w-4 h-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSend()}
+                    disabled={(!input.trim() && attachments.length === 0) || sending}
+                    className="mac-btn-primary w-8 h-8 rounded-full flex items-center justify-center disabled:opacity-35 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </>
         )}
       </section>
 
-      {/* Right Saved Chats Sidebar (Persistent in Supabase + Searchable by Maya) */}
-      <aside className="glass-panel rounded-[26px] p-4 flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between mb-3">
-          <div>
-            <h2 className="font-display font-semibold text-sm text-white">Saved Chats</h2>
-            <p className="text-[10px] text-emerald-400/90 mt-0.5">Auto-saved • Maya remembers</p>
-          </div>
-          <button
-            onClick={handleNewChat}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-gradient-to-r from-violet-500/20 to-blue-500/20 hover:from-violet-500/30 hover:to-blue-500/30 border border-violet-400/35 text-xs font-medium text-white transition cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 text-violet-300" />
-            New
-          </button>
-        </div>
-
-        {/* Search Saved Chats */}
-        <div className="relative mb-3">
-          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={sessionSearch}
-            onChange={(e) => setSessionSearch(e.target.value)}
-            placeholder="Search saved chats..."
-            className="w-full rounded-xl bg-white/[0.04] border border-white/[0.08] pl-8 pr-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-violet-400/40"
-          />
-        </div>
-
-        <div className="flex-1 overflow-y-auto space-y-4 pr-0.5">
-          {Object.entries(groupedSessions).map(([groupLabel, items]) => {
-            if (items.length === 0) return null;
-            return (
-              <div key={groupLabel}>
-                <div className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider mb-2 px-1">
-                  {groupLabel}
-                </div>
-                <div className="space-y-1.5">
-                  {items.map((session) => {
-                    const active = activeSessionId === session.id;
-                    return (
-                      <div
-                        key={session.id}
-                        onClick={() => setActiveSessionId(session.id)}
-                        className={`group flex items-center justify-between gap-2 px-3 py-2.5 rounded-2xl border transition cursor-pointer ${
-                          active
-                            ? 'accent-glow-border bg-violet-500/15 text-white'
-                            : 'bg-white/[0.02] border-white/[0.06] text-zinc-300 hover:border-violet-400/30 hover:bg-white/[0.05]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <MessageSquare
-                            className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-violet-400' : 'text-zinc-500'}`}
-                          />
-                          <span className="text-xs truncate">{session.title}</span>
-                        </div>
-                        <button
-                          onClick={(e) => handleDeleteSession(e, session.id)}
-                          title="Delete chat"
-                          className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 transition p-0.5 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-
-          {filteredSessions.length === 0 && (
-            <div className="text-xs text-zinc-500 text-center py-8">
-              {sessionSearch ? 'No matching chats.' : 'No saved chats yet. Start talking with Maya!'}
+      {/* Collapsible Saved Chats Drawer */}
+      {showHistory && (
+        <aside className="hidden xl:flex w-[272px] shrink-0 border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] flex-col">
+          <div className="h-14 px-4 border-b border-[var(--border-hairline)] flex items-center justify-between">
+            <div>
+              <h2 className="font-display text-[13px] font-semibold text-[var(--text-primary)]">
+                Saved Chats
+              </h2>
+              <p className="text-[10.5px] text-[var(--text-muted)]">Stored in Maya memory</p>
             </div>
-          )}
-        </div>
-      </aside>
+            <button
+              onClick={handleNewChat}
+              className="mac-btn-secondary p-1.5 rounded-[8px] cursor-pointer"
+              title="New chat"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="p-3 border-b border-[var(--border-hairline)]">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={sessionSearch}
+                onChange={(e) => setSessionSearch(e.target.value)}
+                placeholder="Search chats..."
+                className="mac-input w-full rounded-[9px] pl-8 pr-3 py-1.5 text-[12px]"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
+            {Object.entries(groupedSessions).map(([groupLabel, items]) => {
+              if (items.length === 0) return null;
+              return (
+                <div key={groupLabel}>
+                  <div className="text-[10px] font-semibold text-[var(--text-muted)] uppercase tracking-wider mb-1.5 px-2">
+                    {groupLabel}
+                  </div>
+                  <div className="space-y-0.5">
+                    {items.map((session) => {
+                      const active = activeSessionId === session.id;
+                      return (
+                        <div
+                          key={session.id}
+                          onClick={() => setActiveSessionId(session.id)}
+                          className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] transition cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-medium'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                            <span className="text-[12.5px] truncate">{session.title}</span>
+                          </div>
+                          <button
+                            onClick={(e) => handleDeleteSession(e, session.id)}
+                            title="Delete chat"
+                            className="opacity-0 group-hover:opacity-100 text-[var(--text-muted)] hover:text-red-500 transition p-0.5 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+
+            {filteredSessions.length === 0 && (
+              <div className="text-[12px] text-[var(--text-muted)] text-center py-8">
+                {sessionSearch ? 'No matching chats.' : 'No saved chats yet.'}
+              </div>
+            )}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   Copy,
-  Flame,
-  Inbox,
   MessageCircle,
   Phone,
   Plane,
@@ -55,23 +53,20 @@ const CHANNEL_META = {
   whatsapp: {
     label: 'WhatsApp',
     short: 'WA',
-    pill: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-    dot: 'bg-emerald-400',
-    avatar: 'from-emerald-500/30 to-lime-500/20 border-emerald-400/40 text-emerald-200',
+    dot: 'bg-emerald-500',
+    pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
   },
   instagram: {
     label: 'Instagram',
     short: 'IG',
-    pill: 'bg-pink-500/15 text-pink-300 border-pink-500/30',
-    dot: 'bg-pink-400',
-    avatar: 'from-pink-500/30 to-purple-500/20 border-pink-400/40 text-pink-200',
+    dot: 'bg-pink-500',
+    pill: 'bg-pink-500/10 text-pink-700 dark:text-pink-400',
   },
   facebook: {
     label: 'Facebook',
     short: 'FB',
-    pill: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
-    dot: 'bg-sky-400',
-    avatar: 'from-sky-500/30 to-blue-500/20 border-sky-400/40 text-sky-200',
+    dot: 'bg-blue-600',
+    pill: 'bg-blue-500/10 text-blue-700 dark:text-blue-400',
   },
 };
 
@@ -124,7 +119,6 @@ export function InboxView({ onDataMutated, onAskAI }) {
     fetchInbox();
   }, [fetchInbox]);
 
-  // Light auto-refresh every 20s for live incoming chats
   useEffect(() => {
     const id = setInterval(() => fetchInbox({ silent: true }), 20000);
     return () => clearInterval(id);
@@ -138,7 +132,11 @@ export function InboxView({ onDataMutated, onAskAI }) {
   useEffect(() => {
     if (selected) {
       setSelectedId(selected.id);
-      setReplyChannel(selected.channel === 'whatsapp' || (!selected.senderId && selected.phone) ? 'whatsapp' : selected.channel);
+      setReplyChannel(
+        selected.channel === 'whatsapp' || (!selected.senderId && selected.phone)
+          ? 'whatsapp'
+          : selected.channel
+      );
       setSendFeedback({ type: '', text: '' });
     }
   }, [selected?.id]);
@@ -194,94 +192,87 @@ export function InboxView({ onDataMutated, onAskAI }) {
   };
 
   return (
-    <div className="space-y-3">
-      {/* Top Bar: ManyChat-style Channel Filters + Search */}
-      <div className="glass-card rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-lime-300">
-            <Inbox className="w-4 h-4" />
-          </div>
-          <div>
-            <h1 className="text-base sm:text-lg font-display font-semibold text-white leading-tight">
-              Unified Live Inbox
-            </h1>
-            <p className="text-xs text-zinc-400">
-              Instagram DM • Facebook Messenger &amp; Comments • WhatsApp
-            </p>
-          </div>
+    <div className="space-y-4">
+      {/* Header + Segmented Channel Filter */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="font-display text-2xl font-semibold text-[var(--text-primary)]">Inbox</h1>
+          <p className="text-[13px] text-[var(--text-muted)] mt-0.5">
+            WhatsApp, Instagram DM, and Facebook Messenger in one place.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {[
-            { id: 'all', label: 'All Chats', count: counts.all },
-            { id: 'whatsapp', label: 'WhatsApp', count: counts.whatsapp },
-            { id: 'instagram', label: 'Instagram', count: counts.instagram },
-            { id: 'facebook', label: 'Facebook', count: counts.facebook },
-          ].map((tab) => {
-            const active = channelFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setChannelFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium border transition cursor-pointer flex items-center gap-1.5 ${
-                  active
-                    ? 'emerald-glow-border bg-emerald-950/70 text-white'
-                    : 'bg-white/[0.03] border-white/[0.07] text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-white/[0.08] text-zinc-200">
-                  {tab.count}
-                </span>
-              </button>
-            );
-          })}
+          <div className="inline-flex items-center p-1 rounded-[10px] bg-[var(--bg-subtle)] border border-[var(--border-hairline)]">
+            {[
+              { id: 'all', label: 'All', count: counts.all },
+              { id: 'whatsapp', label: 'WhatsApp', count: counts.whatsapp },
+              { id: 'instagram', label: 'Instagram', count: counts.instagram },
+              { id: 'facebook', label: 'Facebook', count: counts.facebook },
+            ].map((tab) => {
+              const active = channelFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setChannelFilter(tab.id)}
+                  className={`px-3 py-1 rounded-[7px] text-[12px] font-medium transition cursor-pointer flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">{tab.count}</span>
+                </button>
+              );
+            })}
+          </div>
 
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 rounded-full text-xs bg-[#09120D] border border-white/[0.09] text-zinc-200 focus:outline-none focus:border-emerald-400/50"
+            className="mac-input px-3 py-1.5 rounded-[9px] text-[12px]"
           >
             <option value="all">All Status</option>
-            <option value="open">Open Chats</option>
+            <option value="open">Open</option>
             <option value="converted">Converted</option>
           </select>
 
           <button
             onClick={() => fetchInbox()}
             title="Refresh Inbox"
-            className="p-2 rounded-full bg-white/[0.04] border border-white/[0.08] text-zinc-300 hover:text-emerald-300 transition cursor-pointer"
+            className="mac-btn-secondary p-2 rounded-[9px] cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-emerald-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
 
-      {/* Main Split-Pane Inbox */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[640px]">
-        {/* Left Pane: Contact Conversation List */}
-        <div className="lg:col-span-4 xl:col-span-3 glass-card rounded-2xl flex flex-col overflow-hidden max-h-[720px]">
-          <div className="p-3 border-b border-white/[0.07]">
+      {/* Unified 3-Pane macOS Messages Container */}
+      <div className="mac-surface rounded-[16px] overflow-hidden grid grid-cols-1 lg:grid-cols-12 h-[calc(100vh-195px)] min-h-[580px]">
+        {/* Left Pane: Conversations */}
+        <div className="lg:col-span-4 xl:col-span-3 border-r border-[var(--border-hairline)] flex flex-col overflow-hidden bg-[var(--bg-sidebar)]">
+          <div className="p-3 border-b border-[var(--border-hairline)]">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name, phone, route..."
-                className="w-full pl-8 pr-3 py-2 rounded-xl bg-black/40 border border-white/[0.08] text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-400/50"
+                placeholder="Search contacts..."
+                className="mac-input w-full pl-8 pr-3 py-1.5 rounded-[9px] text-[12.5px]"
               />
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
+          <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-hairline)]">
             {loading ? (
-              <div className="p-6 text-center text-xs text-zinc-400">Loading conversations...</div>
+              <div className="p-6 text-center text-[12.5px] text-[var(--text-muted)]">Loading...</div>
             ) : error ? (
-              <div className="p-6 text-center text-xs text-rose-400">{error}</div>
+              <div className="p-6 text-center text-[12.5px] text-red-600">{error}</div>
             ) : conversations.length === 0 ? (
-              <div className="p-6 text-center text-xs text-zinc-400">
-                No conversations match this filter yet.
+              <div className="p-6 text-center text-[12.5px] text-[var(--text-muted)]">
+                No conversations match this filter.
               </div>
             ) : (
               conversations.map((conv) => {
@@ -292,49 +283,41 @@ export function InboxView({ onDataMutated, onAskAI }) {
                   <button
                     key={conv.id}
                     onClick={() => setSelectedId(conv.id)}
-                    className={`w-full text-left p-3 transition flex items-start gap-3 cursor-pointer ${
-                      isActive
-                        ? 'bg-emerald-950/55 border-l-2 border-lime-400'
-                        : 'hover:bg-white/[0.03]'
+                    className={`w-full text-left px-3.5 py-3 transition flex items-start gap-3 cursor-pointer ${
+                      isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <div className="relative shrink-0">
-                      <div
-                        className={`w-10 h-10 rounded-full bg-gradient-to-br border flex items-center justify-center text-xs font-bold ${ch.avatar}`}
-                      >
+                      <div className="w-9 h-9 rounded-full bg-[var(--bg-subtle)] border border-[var(--border-hairline)] flex items-center justify-center text-[11px] font-semibold text-[var(--text-primary)]">
                         {getInitials(conv.clientName)}
                       </div>
                       <span
                         title={ch.label}
-                        className={`absolute -bottom-0.5 -right-0.5 px-1 py-[1px] rounded text-[8px] font-bold bg-[#060A08] border border-white/15 text-zinc-100`}
-                      >
-                        {ch.short}
-                      </span>
+                        className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[var(--bg-sidebar)] ${ch.dot}`}
+                      />
                     </div>
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs sm:text-sm font-semibold text-white truncate">
+                        <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
                           {conv.clientName}
                         </span>
-                        <span className="text-[10px] text-zinc-500 shrink-0 flex items-center gap-1">
-                          {needsReply && (
-                            <span className="w-2 h-2 rounded-full bg-lime-400 inline-block" title="Customer replied last" />
-                          )}
+                        <span className="text-[11px] text-[var(--text-muted)] shrink-0 flex items-center gap-1 tabular-nums">
+                          {needsReply && <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />}
                           {formatRelativeTime(conv.lastTimestamp)}
                         </span>
                       </div>
-
-                      <p className="text-xs text-zinc-400 truncate mt-0.5">{conv.lastMessage}</p>
-
-                      <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                      <p className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
+                        {conv.lastMessage}
+                      </p>
+                      <div className="flex items-center gap-2 mt-1">
                         {conv.route && (
-                          <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-emerald-300 font-medium">
+                          <span className="text-[10.5px] font-medium text-[var(--accent)]">
                             {conv.route}
                           </span>
                         )}
-                        <span className="text-[10px] text-zinc-500">
-                          {conv.messageCount} msg{conv.messageCount > 1 ? 's' : ''}
+                        <span className="text-[10.5px] text-[var(--text-muted)]">
+                          {ch.short} · {conv.messageCount}
                         </span>
                       </div>
                     </div>
@@ -345,46 +328,38 @@ export function InboxView({ onDataMutated, onAskAI }) {
           </div>
         </div>
 
-        {/* Center Pane: Live Chat Thread */}
-        <div className="lg:col-span-8 xl:col-span-6 glass-card rounded-2xl flex flex-col overflow-hidden max-h-[720px]">
+        {/* Center Pane: Message Thread */}
+        <div className="lg:col-span-8 xl:col-span-6 flex flex-col overflow-hidden bg-[var(--bg-surface)]">
           {!selected ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-              <div className="w-14 h-14 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-lime-300 mb-3">
-                <MessageCircle className="w-7 h-7" />
-              </div>
-              <h2 className="text-base font-semibold text-white">Select a conversation</h2>
-              <p className="text-xs text-zinc-400 max-w-xs mt-1">
-                View every Instagram DM, Facebook Messenger chat, and WhatsApp conversation in one place and reply directly.
+              <MessageCircle className="w-8 h-8 text-[var(--text-muted)] mb-2" />
+              <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                Select a conversation
+              </h2>
+              <p className="text-[12.5px] text-[var(--text-muted)] mt-1">
+                Choose a contact on the left to view history and reply directly.
               </p>
             </div>
           ) : (
             <>
               {/* Thread Header */}
-              <div className="p-3.5 border-b border-white/[0.07] flex flex-wrap items-center justify-between gap-2 bg-black/25">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-full bg-gradient-to-br border flex items-center justify-center text-xs font-bold shrink-0 ${
-                      (CHANNEL_META[selected.channel] || CHANNEL_META.whatsapp).avatar
-                    }`}
-                  >
-                    {getInitials(selected.clientName)}
+              <div className="px-5 py-3.5 border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">
+                      {selected.clientName}
+                    </h2>
+                    <span
+                      className={`text-[10.5px] font-medium px-2 py-0.5 rounded-md ${
+                        (CHANNEL_META[selected.channel] || CHANNEL_META.whatsapp).pill
+                      }`}
+                    >
+                      {(CHANNEL_META[selected.channel] || CHANNEL_META.whatsapp).label}
+                    </span>
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-sm font-semibold text-white truncate">{selected.clientName}</h2>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${
-                          (CHANNEL_META[selected.channel] || CHANNEL_META.whatsapp).pill
-                        }`}
-                      >
-                        {(CHANNEL_META[selected.channel] || CHANNEL_META.whatsapp).label}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-zinc-400 flex items-center gap-2 mt-0.5 flex-wrap">
-                      {selected.route && <span className="text-emerald-300 font-medium">{selected.route}</span>}
-                      {selected.travelMonth && <span>• {selected.travelMonth}</span>}
-                      {selected.phone && <span>• {selected.phone}</span>}
-                    </div>
+                  <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 truncate">
+                    {[selected.route, selected.travelMonth, selected.phone].filter(Boolean).join(' · ') ||
+                      'Direct conversation'}
                   </div>
                 </div>
 
@@ -393,7 +368,7 @@ export function InboxView({ onDataMutated, onAskAI }) {
                     value={selected.status}
                     disabled={updatingStatus}
                     onChange={(e) => handleStatusChange(e.target.value)}
-                    className="px-2.5 py-1 rounded-lg text-xs bg-[#0A150F] border border-emerald-500/30 text-emerald-200 focus:outline-none"
+                    className="mac-input px-2.5 py-1 rounded-[8px] text-[12px]"
                   >
                     {STATUS_OPTIONS.map((s) => (
                       <option key={s} value={s}>
@@ -404,26 +379,22 @@ export function InboxView({ onDataMutated, onAskAI }) {
                 )}
               </div>
 
-              {/* Messages Stream */}
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {/* Messages */}
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
                 {selected.messages.map((m) => {
                   const isOut = m.direction === 'out';
                   return (
                     <div key={m.id} className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
-                      <div className="flex items-center gap-1.5 mb-1 px-1">
-                        <span className="text-[10px] font-medium text-zinc-400">
-                          {isOut ? m.senderLabel : selected.clientName}
-                        </span>
-                        <span className="text-[9px] px-1.5 py-[1px] rounded bg-white/[0.06] text-zinc-400">
-                          {m.channelTag}
-                        </span>
-                        <span className="text-[10px] text-zinc-500">{formatMessageTime(m.timestamp)}</span>
+                      <div className="flex items-center gap-1.5 mb-1 px-1 text-[10.5px] text-[var(--text-muted)]">
+                        <span className="font-medium">{isOut ? m.senderLabel : selected.clientName}</span>
+                        <span>·</span>
+                        <span>{formatMessageTime(m.timestamp)}</span>
                       </div>
                       <div
-                        className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                        className={`max-w-[78%] rounded-[16px] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${
                           isOut
-                            ? 'bg-emerald-950/85 border border-emerald-400/30 text-emerald-50 rounded-tr-sm'
-                            : 'bg-white/[0.06] border border-white/[0.08] text-zinc-100 rounded-tl-sm'
+                            ? 'bg-[var(--accent)] text-white preserve-white rounded-br-[4px]'
+                            : 'bg-[var(--bg-subtle)] text-[var(--text-primary)] rounded-bl-[4px]'
                         }`}
                       >
                         {m.text}
@@ -434,15 +405,19 @@ export function InboxView({ onDataMutated, onAskAI }) {
                 <div ref={threadEndRef} />
               </div>
 
-              {/* Reply Composer */}
-              <form onSubmit={handleSendReply} className="p-3 border-t border-white/[0.07] bg-black/30 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+              {/* Composer */}
+              <form
+                onSubmit={handleSendReply}
+                className="p-3.5 border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-zinc-400">Reply via:</span>
+                    <span className="text-[var(--text-muted)]">Reply via:</span>
                     {['whatsapp', 'instagram', 'facebook'].map((chId) => {
                       const disabled =
                         (chId === 'whatsapp' && !selected.phone) ||
-                        ((chId === 'instagram' || chId === 'facebook') && (!selected.senderId || selected.channel !== chId));
+                        ((chId === 'instagram' || chId === 'facebook') &&
+                          (!selected.senderId || selected.channel !== chId));
                       if (disabled) return null;
                       const active = replyChannel === chId;
                       return (
@@ -450,10 +425,10 @@ export function InboxView({ onDataMutated, onAskAI }) {
                           key={chId}
                           type="button"
                           onClick={() => setReplyChannel(chId)}
-                          className={`px-2 py-0.5 rounded-full border text-[10px] font-medium cursor-pointer ${
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium cursor-pointer transition ${
                             active
                               ? CHANNEL_META[chId].pill
-                              : 'border-white/10 text-zinc-400 hover:text-zinc-200'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
                           {CHANNEL_META[chId].label}
@@ -463,7 +438,7 @@ export function InboxView({ onDataMutated, onAskAI }) {
                   </div>
 
                   {sendFeedback.text && (
-                    <span className={sendFeedback.type === 'err' ? 'text-rose-400' : 'text-emerald-400'}>
+                    <span className={sendFeedback.type === 'err' ? 'text-red-600' : 'text-emerald-600'}>
                       {sendFeedback.text}
                     </span>
                   )}
@@ -480,13 +455,13 @@ export function InboxView({ onDataMutated, onAskAI }) {
                         handleSendReply();
                       }
                     }}
-                    placeholder={`Type a reply to ${selected.clientName}... (Enter to send)`}
-                    className="flex-1 resize-none rounded-xl bg-black/50 border border-white/[0.1] px-3 py-2 text-xs sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-400/50"
+                    placeholder={`Reply to ${selected.clientName}...`}
+                    className="mac-input flex-1 resize-none rounded-[11px] px-3 py-2 text-[13px]"
                   />
                   <button
                     type="submit"
                     disabled={sending || !replyText.trim()}
-                    className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-lime-400 text-black font-semibold text-xs flex items-center gap-1.5 hover:brightness-110 disabled:opacity-40 transition cursor-pointer shrink-0"
+                    className="mac-btn-primary px-4 py-2.5 rounded-[11px] text-[12.5px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0"
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>{sending ? 'Sending...' : 'Send'}</span>
@@ -497,75 +472,76 @@ export function InboxView({ onDataMutated, onAskAI }) {
           )}
         </div>
 
-        {/* Right Pane: Contact Profile & Quick Actions */}
-        <div className="hidden xl:flex xl:col-span-3 glass-card rounded-2xl p-4 flex-col justify-between max-h-[720px]">
+        {/* Right Pane: Contact Inspector */}
+        <div className="hidden xl:flex xl:col-span-3 border-l border-[var(--border-hairline)] bg-[var(--bg-sidebar)] p-4 flex-col justify-between">
           {!selected ? (
-            <div className="text-xs text-zinc-500 text-center my-auto">Contact details appear here</div>
+            <div className="text-[12px] text-[var(--text-muted)] text-center my-auto">
+              Contact details appear here
+            </div>
           ) : (
-            <div className="space-y-4">
-              <div className="flex items-center gap-3 pb-3 border-b border-white/[0.07]">
-                <div className="w-11 h-11 rounded-full bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center text-emerald-200 font-bold text-sm">
+            <div className="space-y-5">
+              <div className="flex items-center gap-3 pb-4 border-b border-[var(--border-hairline)]">
+                <div className="w-10 h-10 rounded-full bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex items-center justify-center text-[12px] font-semibold text-[var(--text-primary)]">
                   {getInitials(selected.clientName)}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white truncate">{selected.clientName}</div>
-                  <div className="text-[11px] text-zinc-400 flex items-center gap-1 mt-0.5">
-                    <Flame className="w-3 h-3 text-amber-400" />
-                    <span>{selected.temperature} Lead • {selected.status}</span>
+                  <div className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
+                    {selected.clientName}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-muted)]">
+                    {selected.temperature} · {selected.status}
                   </div>
                 </div>
               </div>
 
-              <div className="space-y-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <span className="text-zinc-400 flex items-center gap-1.5">
-                    <Phone className="w-3.5 h-3.5 text-emerald-400" /> Phone
+              <div className="space-y-2.5 text-[12.5px]">
+                <div className="flex items-center justify-between gap-2 py-2 border-b border-[var(--border-hairline)]">
+                  <span className="text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5" /> Phone
                   </span>
                   {selected.phone ? (
                     <button
                       onClick={copyPhone}
-                      className="text-zinc-100 font-medium flex items-center gap-1 hover:text-lime-300 cursor-pointer"
+                      className="font-medium text-[var(--text-primary)] inline-flex items-center gap-1 hover:text-[var(--accent)] cursor-pointer tabular-nums"
                     >
                       <span>{selected.phone}</span>
-                      {copiedPhone ? <Check className="w-3 h-3 text-lime-400" /> : <Copy className="w-3 h-3 text-zinc-500" />}
+                      {copiedPhone ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3 text-[var(--text-muted)]" />}
                     </button>
                   ) : (
-                    <span className="text-zinc-500">Not shared yet</span>
+                    <span className="text-[var(--text-muted)]">Not shared</span>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <span className="text-zinc-400 flex items-center gap-1.5">
-                    <Plane className="w-3.5 h-3.5 text-emerald-400" /> Route
+                <div className="flex items-center justify-between gap-2 py-2 border-b border-[var(--border-hairline)]">
+                  <span className="text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <Plane className="w-3.5 h-3.5" /> Route
                   </span>
-                  <span className="text-emerald-300 font-medium text-right">
+                  <span className="font-medium text-[var(--text-primary)] text-right">
                     {selected.route || 'TBD'}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/[0.03] border border-white/[0.06]">
-                  <span className="text-zinc-400 flex items-center gap-1.5">
-                    <User className="w-3.5 h-3.5 text-emerald-400" /> Service
+                <div className="flex items-center justify-between gap-2 py-2">
+                  <span className="text-[var(--text-muted)] inline-flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5" /> Service
                   </span>
-                  <span className="text-zinc-100 font-medium">
+                  <span className="font-medium text-[var(--text-primary)]">
                     {selected.serviceInterest} {selected.travelMonth ? `(${selected.travelMonth})` : ''}
                   </span>
                 </div>
               </div>
 
-              <div className="pt-2 space-y-2">
-                <button
-                  onClick={() =>
-                    onAskAI?.(
-                      `Check live cheapest flights and draft a friendly quote reply for ${selected.clientName} (${selected.route || 'Canada to India'}, ${selected.travelMonth || 'upcoming dates'}).`
-                    )
-                  }
-                  className="w-full py-2.5 px-3 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-lime-300 text-xs font-medium flex items-center justify-center gap-2 hover:bg-emerald-500/25 transition cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Ask MAYA for Live Quote</span>
-                </button>
-              </div>
+              <button
+                onClick={() =>
+                  onAskAI?.(
+                    `Check live cheapest flights and draft a friendly quote reply for ${selected.clientName} (${selected.route || 'Canada to India'}, ${selected.travelMonth || 'upcoming dates'}).`
+                  )
+                }
+                className="mac-btn-primary w-full py-2.5 px-3 rounded-[10px] text-[12.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Ask Maya for Live Quote</span>
+              </button>
             </div>
           )}
         </div>

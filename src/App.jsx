@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
-import { TopNav } from './components/TopNav';
-import { SideRail } from './components/SideRail';
+import { Sidebar } from './components/Sidebar';
 import { AIChatView } from './components/AIChatView';
 import { InboxView } from './components/InboxView';
 import { OverviewView } from './components/OverviewView';
@@ -16,13 +15,13 @@ export default function App() {
     return <SainikCallerView />;
   }
 
-  // Dashboard Home Page is dedicated to MAYA
+  // Dashboard Home Page is dedicated exclusively to MAYA
   const [activeTab, setActiveTab] = useState('chat');
   const [theme, setTheme] = useState(() => {
     if (typeof window !== 'undefined') {
-      return window.localStorage.getItem('maya_theme') || 'dark';
+      return window.localStorage.getItem('maya_theme_v2') || 'light';
     }
-    return 'dark';
+    return 'light';
   });
   const [status, setStatus] = useState(null);
   const [dashboard, setDashboard] = useState(null);
@@ -33,7 +32,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try {
-      window.localStorage.setItem('maya_theme', theme);
+      window.localStorage.setItem('maya_theme_v2', theme);
     } catch {
       // ignore storage errors
     }
@@ -62,33 +61,30 @@ export default function App() {
     setActiveTab('chat');
   };
 
-  const toggleTheme = () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'));
+  const toggleTheme = () => setTheme((t) => (t === 'light' ? 'dark' : 'light'));
 
   return (
-    <div className="min-h-screen luxury-backdrop text-zinc-100 p-2.5 sm:p-4 transition-colors duration-300">
-      <div className="max-w-[1520px] mx-auto rounded-[28px] app-shell p-3 sm:p-5 backdrop-blur-2xl">
-        <TopNav
-          activeTab={activeTab}
-          onSelectTab={setActiveTab}
-          status={status}
-          onRefresh={fetchAll}
-          refreshing={refreshing}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-        />
+    <div className="min-h-screen mac-canvas flex flex-col lg:flex-row">
+      <Sidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        status={status}
+        onRefresh={fetchAll}
+        refreshing={refreshing}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
 
-        <div className="flex gap-3 sm:gap-4">
-          <SideRail activeTab={activeTab} onSelectTab={setActiveTab} />
-
-          <main className="flex-1 min-w-0">
-            {activeTab === 'chat' && (
-              <AIChatView
-                status={status}
-                initialPrompt={pendingAIPrompt}
-                onConsumeInitialPrompt={() => setPendingAIPrompt('')}
-                onDataMutated={fetchAll}
-              />
-            )}
+      <main className="flex-1 min-w-0 min-h-screen">
+        {activeTab === 'chat' ? (
+          <AIChatView
+            status={status}
+            initialPrompt={pendingAIPrompt}
+            onConsumeInitialPrompt={() => setPendingAIPrompt('')}
+            onDataMutated={fetchAll}
+          />
+        ) : (
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-8 py-6 sm:py-7">
             {activeTab === 'dashboard' && (
               <OverviewView
                 data={dashboard}
@@ -116,9 +112,9 @@ export default function App() {
                 onNavigate={setActiveTab}
               />
             )}
-          </main>
-        </div>
-      </div>
+          </div>
+        )}
+      </main>
     </div>
   );
 }
