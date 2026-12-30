@@ -16,6 +16,7 @@ import { formatRouteWithIata } from './socialLeadCapture.js';
 
 const KNOWN_OWNER_PROFILES = [
   { tail10: '4168274163', name: 'Pankaj Ji', role: 'Primary Business Owner (Guruji Travel)', phone: '+14168274163' },
+  { tail10: '5873062221', name: 'Pankaj Ji', role: 'Office WhatsApp (Guruji Travel)', phone: '+15873062221' },
   { tail10: '8878933778', name: 'Avadh Ji', role: 'Co-Owner / Admin (Guruji Travel)', phone: '+918878933778' },
 ];
 

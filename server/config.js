@@ -32,10 +32,16 @@ export const config = {
   whatsappWabaId: (process.env.WHATSAPP_WABA_ID || '2149795855659256').trim(),
   whatsappVerifyToken: (process.env.WHATSAPP_VERIFY_TOKEN || 'maya_guruji_verify_2026').trim(),
   ownerWhatsAppNumber: (process.env.OWNER_WHATSAPP_NUMBER || '+14168274163').trim(),
+  officeAlertWhatsAppNumber: (
+    process.env.OFFICE_ALERT_WHATSAPP_NUMBER ||
+    process.env.OWNER_ALERT_WHATSAPP_NUMBER ||
+    '+15873062221'
+  ).trim(),
   ownerWhatsAppNumbers: Array.from(
     new Set(
       [
         process.env.OWNER_WHATSAPP_NUMBER || '+14168274163',
+        process.env.OFFICE_ALERT_WHATSAPP_NUMBER || '+15873062221',
         '+918878933778',
         ...String(process.env.OWNER_WHATSAPP_NUMBERS || '')
           .split(',')

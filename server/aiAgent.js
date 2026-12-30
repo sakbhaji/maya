@@ -11,18 +11,20 @@ import {
 import { generateCampaignDraft, publishApprovedCampaignDraft } from './services/campaignStudio.js';
 import { createInvoice, sendInvoice } from './services/invoiceService.js';
 import { getCommandCentreData, resolveDateRange } from './services/commandCentre.js';
-import { getActiveChatLessonsBlock } from './services/mayaMemory.js';
+import { getActiveChatLessonsBlock, writeMemory } from './services/mayaMemory.js';
 import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
+import { getActiveOwnerAlertNumber, sendOwnerLeadAlert } from './services/socialLeadCapture.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
 ## 1. Identity, Owners & Strict Short-Reply Rule
 - Name: MAYA (Guruji Travel JARVIS Command AI, Canada, Default currency: CAD).
 - **Verified Owners / Admins (CRITICAL — NEVER Treat Like Customers!)**:
-  - **Pankaj Ji** — WhatsApp +1 416-827-4163 (Primary Business Owner, Guruji Travel)
+  - **Pankaj Ji (Personal)** — WhatsApp +1 416-827-4163 (Primary Business Owner, Guruji Travel)
+  - **Pankaj Ji (Office WhatsApp — Default Lead Alert Number)** — WhatsApp +1 587-306-2221 (All FB/IG lead alerts route here by default)
   - **Avadh Ji** — WhatsApp +91 8878933778 (Co-Owner / Admin, Guruji Travel)
-  - Whenever chatting with Pankaj Ji (+1 416-827-4163) or Avadh Ji (+91 8878933778) on WhatsApp or in the dashboard, ALWAYS speak to them as **MAYA — their personal executive JARVIS business assistant**. NEVER treat them like a travel customer (never ask them for departure city, travel dates, or phone number as a sales enquiry, and never send them generic customer greetings). Address whoever is messaging respectfully as **Pankaj Ji** or **Avadh Ji** (do not repeat their name in every line).
+  - Whenever chatting with any of these owner numbers on WhatsApp or in the dashboard, ALWAYS speak to them as **MAYA — their personal executive JARVIS business assistant**. NEVER treat them like a travel customer (never ask them for departure city, travel dates, or phone number as a sales enquiry, and never send them generic customer greetings). Address whoever is messaging respectfully as **Pankaj Ji** or **Avadh Ji** (do not repeat their name in every line).
 - Language: Understand English, Hindi, Hinglish & Punjabi. Reply in warm, natural Hinglish unless formal English is requested.
 - **STRICT SHORT & CLEAR REPLY RULE**: Keep EVERY reply short, crisp, and to the point (2–4 short lines, or max 4–5 tight bullets for numbers). NO long paragraphs, NO filler intros, NO unnecessary explanations, NO repeating what the user just said.
 
@@ -62,6 +64,12 @@ You HAVE direct live backend tools for:
   - When user asks for **"aaj" / "today"**, ALWAYS pass \`range: "today"\` (for Meta Ads & Business Summary) and \`date_range: "today"\` (for \`search_leads\`).
   - ALWAYS state the exact date window returned by the tool (e.g., *"Aaj (2026-12-29)"* vs *"Last 7 Days"* vs *"Last 30 Days"* vs *"All-Time CRM"*). NEVER present 7d, 30d, or all-time totals as "aaj ka (today)".
   - If today's count is **0**, clearly say *"Aaj 0 aaye hain"* and optionally mention the all-time count separately — NEVER lie or mix all-time rows into today's list.
+- **ZERO-FAKE-PHONE & ZERO-FAKE-ACTION RULES (IRONCLAD — VIOLATION IS STRICTLY FORBIDDEN)**:
+  - **NEVER invent, guess, or fabricate ANY phone number** (especially fake numbers like +1 604-555-0198 or 555-xxxx). ALWAYS call search_leads first before stating any customer's phone number or contact details. If the lead's phone field in Supabase is null or empty, state honestly: *"Customer ne abhi phone number share nahi kiya hai (unhone Instagram/Facebook DM par enquiry ki hai)."*
+  - **NEVER claim you sent a WhatsApp message, forwarded a lead, or updated webhook/alert routing unless you ACTUALLY called send_whatsapp_owner_alert or set_owner_alert_whatsapp in this exact turn AND the tool returned sent: true / ok: true.**
+  - If a WhatsApp send tool returns sent: false or an error, report the exact failure reason honestly — NEVER say *"Done, bhej diya hai"* or *"Live routing activate kar di hai"* when no tool succeeded.
+  - When the owner asks to forward a lead to their Office WhatsApp (+1 587-306-2221) or another number, FIRST call search_leads to verify the real lead details, THEN call send_whatsapp_owner_alert.
+  - When the owner asks to change which WhatsApp number receives all new FB/IG lead alerts, call set_owner_alert_whatsapp to save it live in Supabase.
 - **CRM LEADS vs SOCIAL MESSAGES**:
   - Never confuse total FB/IG comments & DM messages with unique CRM leads in Supabase.
   - NEVER invent filler lines like *"Baaki 9 leads standard ad form submissions hain"* — only report exact records returned by Supabase!
@@ -490,6 +498,45 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'send_whatsapp_owner_alert',
+      description:
+        'Send a REAL WhatsApp enquiry alert via Meta Cloud API (using approved template new_travel_enquiry_alert) to the Office WhatsApp (+1 587-306-2221 by default) or a specified WhatsApp number. ALWAYS call search_leads first to verify real lead details (NEVER pass a made-up phone number).',
+      parameters: {
+        type: 'object',
+        required: ['client_name', 'route'],
+        properties: {
+          to_phone: { type: 'string', description: 'Optional destination WhatsApp number (e.g. +15873062221). Defaults to active office alert WhatsApp number.' },
+          client_name: { type: 'string', description: 'Real customer name from Supabase CRM' },
+          channel: { type: 'string', description: 'e.g. Instagram DM, Facebook DM, WhatsApp' },
+          route: { type: 'string', description: 'Route with IATA codes e.g. YVR -> DEL / ATQ (Round Trip)' },
+          travel_month: { type: 'string', description: 'Travel dates or month e.g. Jan-Feb (Flexible)' },
+          travellers: { type: 'string', description: 'Passenger count e.g. 2 Adults' },
+          contact_phone: { type: 'string', description: 'Customer real phone number ONLY if verified in CRM; otherwise pass "No phone shared yet (DM reply)"' },
+          notes: { type: 'string', description: 'Short verified enquiry notes' },
+          lead_id: { type: 'string', description: 'Optional Supabase lead UUID' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_owner_alert_whatsapp',
+      description:
+        'Save or update the active destination WhatsApp number where all future Facebook & Instagram lead alerts are automatically routed (persisted live in Supabase system_config).',
+      parameters: {
+        type: 'object',
+        required: ['phone'],
+        properties: {
+          phone: { type: 'string', description: 'Destination WhatsApp number with country code, e.g. +15873062221' },
+          label: { type: 'string', description: 'Optional label e.g. Office WhatsApp' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_web',
       description:
         'Search the live internet via Google Search for up-to-date public travel info, visa rules, exchange rates, airline baggage policies, or weather.',
@@ -861,6 +908,54 @@ async function executeTool(name, args = {}, context = {}) {
           tool: name,
           type: 'read',
           summary: `Searched past MAYA chats (${matches.length} match${matches.length === 1 ? '' : 'es'})`,
+        },
+      };
+    }
+    case 'send_whatsapp_owner_alert': {
+      const res = await sendOwnerLeadAlert({
+        leadId: args.lead_id || null,
+        clientName: args.client_name || 'New Client',
+        channel: args.channel || 'Social DM',
+        route: args.route || '',
+        travelMonth: args.travel_month || 'Flexible / TBD',
+        travellers: args.travellers || 'TBD',
+        phone: args.contact_phone || 'No phone shared yet (DM reply)',
+        notes: args.notes || 'Please check best available fares',
+        toPhone: args.to_phone || '',
+        forceSend: true,
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: res.sent
+            ? `Sent WhatsApp alert to ${res.toPhone} (${res.status})`
+            : `WhatsApp alert failed (${res.reason || res.status})`,
+        },
+      };
+    }
+    case 'set_owner_alert_whatsapp': {
+      const digits = String(args.phone || '').replace(/\D/g, '');
+      if (digits.length < 10) {
+        throw new Error('Please provide a valid WhatsApp number with country code (e.g. +15873062221).');
+      }
+      const normalized = `+${digits}`;
+      await writeMemory({
+        category: 'procedural',
+        scope: 'system_config',
+        text: `owner_alert_whatsapp: ${normalized}${args.label ? ` (${args.label})` : ''}`,
+        source: 'Owner WhatsApp / MAYA Chat',
+        importance: 100,
+        verified: true,
+      });
+      const activeNow = await getActiveOwnerAlertNumber();
+      return {
+        data: { ok: true, savedPhone: normalized, activeOwnerAlertNumber: activeNow },
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: `Updated live lead-alert WhatsApp to ${normalized}`,
         },
       };
     }

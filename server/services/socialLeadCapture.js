@@ -1,5 +1,6 @@
 import { config, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
+import { listMemories } from './mayaMemory.js';
 
 const GRAPH_TIMEOUT_MS = 9000;
 
@@ -400,8 +401,30 @@ export async function sendWhatsAppHello({
  * and send/prepare a WhatsApp Hello greeting if a phone number was provided.
  */
 /**
- * Send an automated IATA airport-code WhatsApp template alert to Owner (Pankaj Ji)
- * for new Hot enquiries or when a customer shares their phone number.
+ * Resolve the live destination WhatsApp number for new lead alerts:
+ * 1) Latest `owner_alert_whatsapp:` config saved in Supabase `maya_memory` (`scope: 'system_config'`)
+ * 2) `config.officeAlertWhatsAppNumber` (defaults to Pankaj Ji's Office WhatsApp +1 587-306-2221)
+ * 3) Fallback `config.ownerWhatsAppNumber`
+ */
+export async function getActiveOwnerAlertNumber() {
+  try {
+    const rows = await listMemories({ scope: 'system_config', limit: 10 });
+    for (const r of rows || []) {
+      const m = String(r?.text || '').match(/owner_alert_whatsapp\s*[:=]\s*(\+?\d[\d\s\-()]{8,18}\d)/i);
+      if (m && m[1]) {
+        const digits = m[1].replace(/\D/g, '');
+        if (digits.length >= 10) return `+${digits}`;
+      }
+    }
+  } catch {
+    // fall back to static config
+  }
+  return config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber || '+15873062221';
+}
+
+/**
+ * Send an automated IATA airport-code WhatsApp template alert to Office/Owner WhatsApp
+ * (defaults to Pankaj Ji's Office WhatsApp +1 587-306-2221, or dynamic override in Supabase).
  */
 export async function sendOwnerLeadAlert({
   leadId = null,
@@ -412,11 +435,14 @@ export async function sendOwnerLeadAlert({
   travellers = 'TBD',
   phone = '',
   notes = '',
+  toPhone = '',
+  forceSend = false,
   fetchFn = fetch,
 } = {}) {
-  const ownerDigits = String(config.ownerWhatsAppNumber || '').replace(/\D/g, '');
+  const resolvedTarget = String(toPhone || '').trim() || (await getActiveOwnerAlertNumber());
+  const ownerDigits = resolvedTarget.replace(/\D/g, '');
   if (!isWhatsAppConfigured || !ownerDigits || ownerDigits.length < 10) {
-    return { sent: false, status: 'skipped_not_configured' };
+    return { sent: false, status: 'skipped_not_configured', toPhone: resolvedTarget || null };
   }
 
   const iataRoute = formatRouteWithIata(route);
@@ -427,12 +453,12 @@ export async function sendOwnerLeadAlert({
     iataRoute,
     String(travelMonth || 'Flexible / TBD').trim().slice(0, 60),
     String(travellers || 'TBD').trim().slice(0, 40),
-    String(phone || 'Requested DM reply').trim().slice(0, 60),
+    String(phone || 'No phone shared yet (DM reply)').trim().slice(0, 60),
     String(notes || 'Please check best available fares').replace(/\s+/g, ' ').trim().slice(0, 180),
   ];
 
-  // Avoid duplicate owner alerts for the same lead
-  if (supabase && leadId) {
+  // Avoid duplicate automatic owner alerts for the same lead (unless manually forwarded with forceSend)
+  if (!forceSend && supabase && leadId) {
     try {
       const { data: prev } = await supabase
         .from('whatsapp_messages')
@@ -443,7 +469,7 @@ export async function sendOwnerLeadAlert({
         .ilike('message_text', `%[Owner Alert]%`)
         .limit(1);
       if (prev && prev.length > 0) {
-        return { sent: false, status: 'already_alerted' };
+        return { sent: false, status: 'already_alerted', toPhone: `+${ownerDigits}` };
       }
     } catch {
       // non-blocking
@@ -486,20 +512,22 @@ export async function sendOwnerLeadAlert({
       return {
         sent: false,
         status: 'api_error',
+        toPhone: `+${ownerDigits}`,
         reason: data?.error?.message || `Owner alert HTTP ${res.status}`,
       };
     }
 
     const messageId = data?.messages?.[0]?.id || null;
+    const messageStatus = data?.messages?.[0]?.message_status || 'accepted';
     if (supabase) {
       try {
         await supabase.from('whatsapp_messages').insert({
           wa_message_id: messageId,
           phone_number: `+${ownerDigits}`,
-          client_name: 'Pankaj Ji (Owner Alert)',
+          client_name: 'Pankaj Ji (Office Alert)',
           lead_id: leadId,
           direction: 'Outbound',
-          message_text: `[Owner Alert] ${clientName} | ${channel} | ${iataRoute} | ${travelMonth || 'TBD'} | ${phone || 'DM'}`,
+          message_text: `[Owner Alert] ${clientName} | ${channel} | ${iataRoute} | ${travelMonth || 'TBD'} | ${phone || 'No phone (DM)'}`,
           replied_by_maya: true,
           delivery_status: 'Sent',
         });
@@ -508,9 +536,9 @@ export async function sendOwnerLeadAlert({
       }
     }
 
-    return { sent: true, status: 'sent', messageId, iataRoute };
+    return { sent: true, status: messageStatus, messageId, toPhone: `+${ownerDigits}`, iataRoute };
   } catch (err) {
-    return { sent: false, status: 'api_error', reason: err.message };
+    return { sent: false, status: 'api_error', toPhone: `+${ownerDigits}`, reason: err.message };
   }
 }
 
@@ -711,12 +739,12 @@ export async function captureSocialEnquiryLead({
     });
   }
 
-  // 3b. Auto Owner Alert (Pankaj Ji) via approved WhatsApp template with IATA airport codes
+  // 3b. Auto Office/Owner Alert (defaults to +1 587-306-2221) via approved WhatsApp template with IATA airport codes
   let ownerAlertResult = null;
   const shouldAlertOwner =
     autoSendWhatsApp &&
     isWhatsAppConfigured &&
-    Boolean(config.ownerWhatsAppNumber) &&
+    Boolean(config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber) &&
     Boolean(effectiveRoute || effectivePhone) &&
     (action === 'created' || Boolean(phoneInfo && !existingLead?.phone));
   if (shouldAlertOwner) {
