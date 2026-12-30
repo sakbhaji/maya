@@ -962,6 +962,21 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
     events.map(async (event) => {
       const started = Date.now();
 
+      // ManyChat handles live Facebook Messenger & Instagram DMs via /api/webhooks/manychat.
+      // Skip direct Meta webhook DM replies by default to prevent duplicate 2x replies;
+      // comments, ad comments, and WhatsApp stay active. Set META_DIRECT_DM_ENABLED=true to re-enable.
+      if (isDmChannel(event.channel) && process.env.META_DIRECT_DM_ENABLED !== 'true' && !deps.allowDirectDm) {
+        logReplyAudit({
+          status: 'skipped',
+          platform: event.platform,
+          channel: event.channel,
+          eventId: event.eventId,
+          reason: 'handled_by_manychat',
+          durationMs: Date.now() - started,
+        });
+        return { eventId: event.eventId, channel: event.channel, status: 'skipped', reason: 'handled_by_manychat' };
+      }
+
       if (!claimEvent(event.dedupKey)) {
         logReplyAudit({
           status: 'skipped',
