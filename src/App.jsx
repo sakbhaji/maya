@@ -3,6 +3,7 @@ import { api } from './api';
 import { TopNav } from './components/TopNav';
 import { SideRail } from './components/SideRail';
 import { AIChatView } from './components/AIChatView';
+import { InboxView } from './components/InboxView';
 import { DashboardView } from './components/DashboardView';
 import { BookingsView } from './components/BookingsView';
 import { LeadsView } from './components/LeadsView';
@@ -68,6 +69,9 @@ export default function App() {
                 onConsumeInitialPrompt={() => setPendingAIPrompt('')}
                 onDataMutated={fetchAll}
               />
+            )}
+            {activeTab === 'inbox' && (
+              <InboxView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
             {activeTab === 'dashboard' && (
               <DashboardView

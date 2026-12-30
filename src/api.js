@@ -85,6 +85,12 @@ export const api = {
   deleteLead: (id) => request(`/api/leads/${id}`, { method: 'DELETE' }),
 
   getChatSessions: () => request('/api/chat/sessions'),
+  getInboxConversations: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/inbox/conversations${qs ? `?${qs}` : ''}`);
+  },
+  sendInboxReply: (body) =>
+    request('/api/inbox/reply', { method: 'POST', body: JSON.stringify(body) }),
   createChatSession: (title) => request('/api/chat/sessions', { method: 'POST', body: JSON.stringify({ title }) }),
   deleteChatSession: (id) => request(`/api/chat/sessions/${id}`, { method: 'DELETE' }),
   getChatMessages: (sessionId) => request(`/api/chat/sessions/${sessionId}/messages`),

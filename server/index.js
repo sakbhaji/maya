@@ -32,6 +32,7 @@ import invoicesRoutes from './routes/invoices.js';
 import skillsRoutes from './routes/skills.js';
 import manychatRoutes from './routes/manychat.js';
 import mayaBrainRoutes from './routes/mayaBrain.js';
+import inboxRoutes from './routes/inbox.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +64,7 @@ app.use('/api/sainik-calls', sainikCallsRoutes);
 app.use('/api/webhooks/meta', metaWebhookRoutes);
 app.use('/api/webhooks/manychat', manychatRoutes);
 app.use('/api/maya', mayaBrainRoutes);
+app.use('/api/inbox', inboxRoutes);
 app.use('/api/campaigns', campaignsRoutes);
 app.use('/api/google', googleWorkspaceRoutes);
 app.use('/api/invoices', invoicesRoutes);
