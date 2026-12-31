@@ -17,6 +17,7 @@ import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
 import { initiateOutboundPlivoCall } from './services/plivoCallService.js';
 import { searchCheapestFlights } from './services/flightSearch.js';
+import { verifyAndSanitizeMayaReply } from './services/mayaGuardrail.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -1254,6 +1255,8 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
   ];
 
   const actions = [];
+  const executedTools = [];
+  const toolOutputs = [];
   let mutated = false;
 
   const callMeta = async () => {
@@ -1269,7 +1272,7 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
           messages,
           tools: SUPABASE_TOOLS,
           tool_choice: 'auto',
-          temperature: 0.4,
+          temperature: 0.15,
         }),
       });
 
@@ -1295,8 +1298,14 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
     messages.push(choice);
 
     if (!choice.tool_calls || choice.tool_calls.length === 0) {
+      const guarded = verifyAndSanitizeMayaReply(choice.content || 'Done! Everything is updated.', {
+        userMessage,
+        historyMessages,
+        executedTools,
+        toolOutputs,
+      });
       return {
-        reply: choice.content || 'Done! Everything is updated.',
+        reply: guarded.reply,
         actions,
         mutated,
       };
@@ -1314,6 +1323,13 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
       try {
         const result = await executeTool(fnName, fnArgs, { attachments });
         actions.push(result.badge);
+        executedTools.push({
+          name: fnName,
+          action: fnArgs.action,
+          ok: result.data?.ok !== false,
+          sent: result.data?.sent === true,
+        });
+        toolOutputs.push(result.data);
         if (result.badge.type === 'write') mutated = true;
         messages.push({
           role: 'tool',
@@ -1322,6 +1338,7 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
           content: JSON.stringify(result.data),
         });
       } catch (err) {
+        executedTools.push({ name: fnName, action: fnArgs.action, ok: false, sent: false });
         messages.push({
           role: 'tool',
           tool_call_id: toolCall.id,
@@ -1357,7 +1374,7 @@ async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
     systemInstruction: { parts: [{ text: systemPromptText }] },
     contents,
     tools: [{ functionDeclarations: GEMINI_FUNCTION_DECLARATIONS }],
-    generationConfig: { temperature: 0.4 },
+    generationConfig: { temperature: 0.15 },
   };
 
   let lastError = 'Gemini request failed';
@@ -1405,6 +1422,8 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
   ];
 
   const actions = [];
+  const executedTools = [];
+  const toolOutputs = [];
   let mutated = false;
 
   for (let step = 0; step < 5; step++) {
@@ -1423,8 +1442,14 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
         .map((p) => p.text)
         .join('\n')
         .trim();
+      const guarded = verifyAndSanitizeMayaReply(replyText || 'Done! Everything is updated.', {
+        userMessage,
+        historyMessages,
+        executedTools,
+        toolOutputs,
+      });
       return {
-        reply: replyText || 'Done! Everything is updated.',
+        reply: guarded.reply,
         actions,
         mutated,
       };
@@ -1435,6 +1460,13 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
       try {
         const result = await executeTool(fc.name, fc.args || {}, { attachments });
         actions.push(result.badge);
+        executedTools.push({
+          name: fc.name,
+          action: fc.args?.action,
+          ok: result.data?.ok !== false,
+          sent: result.data?.sent === true,
+        });
+        toolOutputs.push(result.data);
         if (result.badge.type === 'write') mutated = true;
         responseParts.push({
           functionResponse: {
@@ -1443,6 +1475,7 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
           },
         });
       } catch (err) {
+        executedTools.push({ name: fc.name, action: fc.args?.action, ok: false, sent: false });
         responseParts.push({
           functionResponse: {
             name: fc.name,
