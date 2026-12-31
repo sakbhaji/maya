@@ -10,10 +10,10 @@ export const config = {
   metaAiBaseUrl: (process.env.META_AI_BASE_URL || 'https://api.meta.ai/v1').replace(/\/+$/, ''),
   metaAiModel: (process.env.META_AI_MODEL || 'muse-spark-1.3').trim(),
   geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
-  geminiAgentModel: (process.env.GEMINI_AGENT_MODEL || 'gemini-helium').trim(),
+  geminiAgentModel: (process.env.GEMINI_AGENT_MODEL || 'gemini-2.5-flash').trim(),
   geminiAgentFallbackModels: (
     process.env.GEMINI_AGENT_FALLBACK_MODELS ||
-    'gemini-4-hydrogen,gemini-3.8-flash,gemini-2.5-flash,gemini-3.5-flash-lite'
+    'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-helium,gemini-4-hydrogen'
   )
     .split(',')
     .map((s) => s.trim())

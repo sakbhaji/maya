@@ -1373,10 +1373,10 @@ async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
   const key = encodeURIComponent(config.geminiApiKey);
   const cascade = Array.from(
     new Set([
-      config.geminiAgentModel || 'gemini-helium',
+      config.geminiAgentModel || 'gemini-2.5-flash',
       ...(Array.isArray(config.geminiAgentFallbackModels)
         ? config.geminiAgentFallbackModels
-        : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']),
+        : ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-helium', 'gemini-4-hydrogen']),
     ])
   ).filter(Boolean);
 
@@ -1405,7 +1405,7 @@ async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
 
     for (const url of endpoints) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 14000);
+      const timer = setTimeout(() => controller.abort(), 9000);
       try {
         const res = await fetch(url, {
           method: 'POST',

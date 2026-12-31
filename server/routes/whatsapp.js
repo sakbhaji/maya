@@ -56,6 +56,42 @@ async function sendWhatsAppText(toPhone, text) {
 }
 
 /**
+ * Mark an incoming WhatsApp message as read (blue ticks) and display the native
+ * "typing..." indicator at the top of the chat for up to 25 seconds (cleared automatically
+ * as soon as MAYA sends her reply). Free status update — never billed as a message.
+ */
+async function sendWhatsAppTypingIndicator(messageId) {
+  if (!messageId || !isWhatsAppConfigured) return false;
+  try {
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.whatsappToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: String(messageId),
+          typing_indicator: { type: 'text' },
+        }),
+        signal: controller.signal,
+      });
+      return res.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Download a WhatsApp voice note / audio media via Meta Graph API and transcribe via Gemini.
  */
 async function transcribeWhatsAppAudio(mediaId) {
@@ -280,6 +316,44 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
         if (!msg || !['text', 'audio', 'image', 'document'].includes(msg.type)) continue;
         const msgId = String(msg.id || '').trim();
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
+        if (!fromPhone) continue;
+
+        // 1. In-memory + Supabase dedup FIRST (prevents duplicate replies & typing indicators on Meta retries)
+        if (!claimWaMessage(msgId)) {
+          results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'duplicate_event' });
+          continue;
+        }
+        if (supabase && msgId) {
+          try {
+            const { data: dup } = await supabase
+              .from('whatsapp_messages')
+              .select('id')
+              .eq('wa_message_id', msgId)
+              .limit(1);
+            if (dup && dup.length > 0) {
+              results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'already_logged' });
+              continue;
+            }
+          } catch {
+            // continue
+          }
+        }
+
+        const isOwner = isOwnerWhatsApp(fromPhone);
+        // 1a. Global Emergency Stop check for customers before showing typing indicator
+        if (!isOwner) {
+          const stop = await isEmergencyStopped().catch(() => ({ on: false }));
+          if (stop.on) {
+            results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'emergency_stop' });
+            continue;
+          }
+        }
+
+        // 1b. Immediately show native WhatsApp "typing..." + blue ticks while MAYA reads media & drafts reply
+        if (msgId && typeof deps.sendFn !== 'function' && isWhatsAppConfigured) {
+          void sendWhatsAppTypingIndicator(msgId);
+        }
+
         let textBody = msg.type === 'text' ? String(msg.text?.body || '').trim() : '';
         if (msg.type === 'audio' && msg.audio?.id) {
           const transcript = await transcribeWhatsAppAudio(msg.audio.id);
@@ -306,31 +380,10 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             textBody = `[Document received: ${filename}]`;
           }
         }
-        if (!fromPhone || !textBody) continue;
+        if (!textBody) continue;
 
-        // 1. In-memory + Supabase dedup (prevents duplicate replies on Meta webhook retries)
-        if (!claimWaMessage(msgId)) {
-          results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'duplicate_event' });
-          continue;
-        }
-        if (supabase && msgId) {
-          try {
-            const { data: dup } = await supabase
-              .from('whatsapp_messages')
-              .select('id')
-              .eq('wa_message_id', msgId)
-              .limit(1);
-            if (dup && dup.length > 0) {
-              results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'already_logged' });
-              continue;
-            }
-          } catch {
-            // continue
-          }
-        }
-
-        // 1b. Owner WhatsApp Mode (Pankaj Ji +1 416-827-4163 & Avadh Ji +91 8878933778 — full MAYA JARVIS chat, NEVER customer bot)
-        if (isOwnerWhatsApp(fromPhone)) {
+        // 1c. Owner WhatsApp Mode (Pankaj Ji & Avadh Ji — full MAYA JARVIS chat, NEVER customer bot)
+        if (isOwner) {
           const owner = getOwnerProfile(fromPhone);
           const ownerLabel = `${owner?.name || 'Owner'} (Owner)`;
           const ownerHistory = await loadWhatsAppHistory(fromPhone, 10);
@@ -367,13 +420,6 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             }
           }
           results.push({ msgId, to: fromPhone, status: 'owner_command', owner: owner?.name, replyText: bossReply });
-          continue;
-        }
-
-        // 1c. Global Emergency Stop check (pauses automated customer replies when owner sends STOP ALL)
-        const stop = await isEmergencyStopped().catch(() => ({ on: false }));
-        if (stop.on) {
-          results.push({ msgId, to: fromPhone, status: 'skipped', reason: 'emergency_stop' });
           continue;
         }
 
