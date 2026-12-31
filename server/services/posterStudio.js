@@ -80,26 +80,36 @@ export async function saveGeneratedPoster({
   }
 
   const sessionId = await getPosterStoreSessionId();
+  let persistedInSupabase = false;
   if (supabase && sessionId) {
     try {
-      await supabase.from('chat_messages').insert({
+      const { error } = await supabase.from('chat_messages').insert({
         session_id: sessionId,
-        role: 'system',
+        role: 'assistant',
         content: JSON.stringify(record),
         actions_json: [{ posterId, topic, headline, mimeType, modelUsed, createdAt: record.createdAt }],
       });
+      if (error) {
+        console.warn('[PosterStudio] Supabase poster insert error:', error.message);
+      } else {
+        persistedInSupabase = true;
+      }
     } catch (err) {
       console.warn('[PosterStudio] Supabase poster persist warning:', err.message);
     }
   }
 
-  const publicBase = (config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+  const rawBase = (config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+  const publicBase = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(rawBase)
+    ? 'https://www.gurujitravel.online'
+    : rawBase;
   return {
     posterId,
     mimeType,
     ext,
     publicUrl: `${publicBase}/api/posters/${posterId}.${ext}`,
     sizeKb: Math.round((base64Data.length * 0.75) / 1024),
+    persistedInSupabase,
   };
 }
 
@@ -497,12 +507,13 @@ export async function generateMarketingPoster({
     publicUrl: saved.publicUrl,
     mimeType: saved.mimeType,
     sizeKb: saved.sizeKb,
+    persistedInSupabase: saved.persistedInSupabase,
     aspectRatio: safeRatio,
     modelUsed: gen.modelUsed,
     instagramAccount: `@${config.metaInstagramUsername}`,
     whatsappPreview,
     caption: instagramCaption || '',
-    note: 'MANDATORY APPROVAL GATE: Show the poster preview + full proposed Instagram caption + hashtags to the client first. NEVER call publish_instagram_post until the client explicitly approves all three.',
+    note: 'MANDATORY APPROVAL GATE: Always display the public HTTPS preview URL AND the full proposed Instagram caption + hashtags directly in your reply (and check whatsappPreview.sent before claiming WhatsApp delivery). NEVER call publish_instagram_post until the client explicitly approves all three.',
   };
 }
 

@@ -27,14 +27,23 @@ export const config = {
   plivoAuthId: (process.env.PLIVO_AUTH_ID || '').trim(),
   plivoAuthToken: (process.env.PLIVO_AUTH_TOKEN || '').trim(),
   plivoPhoneNumber: (process.env.PLIVO_PHONE_NUMBER || '').trim(),
-  publicBaseUrl: (
-    process.env.PUBLIC_BASE_URL ||
-    (process.env.VERCEL_PROJECT_PRODUCTION_URL
-      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-      : process.env.VERCEL_URL
-      ? `https://${process.env.VERCEL_URL}`
-      : 'http://localhost:3000')
-  ).replace(/\/+$/, ''),
+  publicBaseUrl: (() => {
+    const raw = (process.env.PUBLIC_BASE_URL || '').trim();
+    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/i.test(raw);
+    if (raw && !(process.env.VERCEL && isLocalhost)) {
+      return raw.replace(/\/+$/, '');
+    }
+    if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+      return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`.replace(/\/+$/, '');
+    }
+    if (process.env.VERCEL_URL) {
+      return `https://${process.env.VERCEL_URL}`.replace(/\/+$/, '');
+    }
+    if (process.env.VERCEL) {
+      return 'https://www.gurujitravel.online';
+    }
+    return 'http://localhost:3000';
+  })(),
   whatsappToken: (process.env.WHATSAPP_TOKEN || '').trim(),
   whatsappPhoneNumberId: (process.env.WHATSAPP_PHONE_NUMBER_ID || '').trim(),
   whatsappWabaId: (process.env.WHATSAPP_WABA_ID || '2149795855659256').trim(),
