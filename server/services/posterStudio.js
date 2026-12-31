@@ -180,28 +180,28 @@ export function buildArtDirectedPosterPrompt({
 
   const styleDirections = {
     'luxury-editorial':
-      'Ultra-refined 2027 luxury travel magazine editorial aesthetic. Deep midnight navy (#0B1D3A) atmospheric backdrop with warm champagne gold (#D4AF37) light accents, subtle bokeh glow, crisp architectural composition, generous negative space, zero clutter.',
+      'Authentic 2027 Condé Nast Traveler / Kinfolk editorial magazine photography poster. Shot on 35mm medium-format film aesthetic: real-world warm golden-hour photography (such as a serene airplane window seat overlooking sunlit golden clouds or iconic warm architectural skyline), natural subtle film grain, subtle dark editorial gradient at bottom for razor-sharp typography legibility, generous negative space. STRICTLY NO cheesy AI clipart, NO cartoon fireworks, NO neon globes.',
     'festive-warm':
-      'Modern upscale festive celebration poster with rich midnight indigo, warm golden celebration lights/fireworks, refined gold foil typography, and subtle luxury aviation/travel motif. Clean, modern, never cluttered.',
+      'Modern 2027 upscale editorial festive poster. Full-bleed candid warm golden-hour photography (warm glowing lanterns, sunlit heritage travel architecture, or serene dawn view above golden clouds), natural film grain, warm ivory editorial typography, ultra-clean composition. STRICTLY NO cliché cartoon fireworks + airplane silhouettes.',
     'minimal-modern':
-      'Clean contemporary 2027 Instagram Swiss-editorial travel poster. Warm ivory and deep navy contrast, bold high-contrast serif headline, sleek photographic focal point, minimal geometric accents.',
+      'Contemporary 2027 Swiss-editorial Instagram travel poster. Warm matte ivory (#FAF7F2) canvas with a sleek clean-bordered high-resolution travel photograph in the center, bold high-contrast midnight navy serif headline, ultra-clean minimal layout.',
     'bold-promo':
-      'High-converting 2027 travel deal social post. Clean luxury dark navy gradient canvas, crisp commercial airplane wing / iconic skyline hero shot, bold readable gold-and-white typography, sleek minimal CTA pill.',
+      'High-converting 2027 luxury airline campaign poster (Emirates / Qatar Airways editorial campaign style). Crisp real-world destination or wing-view photography at sunset, clean minimal typography overlay, clear visual focal point, zero clutter.',
   };
 
   const chosenStyle = styleDirections[stylePreset] || styleDirections['luxury-editorial'];
 
   return [
-    `Create a polished, agency-grade Instagram marketing poster (${aspectRatio} aspect ratio) for "GURUJI TRAVEL" (a premium Canada-to-India & international travel agency).`,
+    `Create an authentic, scroll-stopping 2027 Instagram travel agency poster (${aspectRatio} aspect ratio) for "GURUJI TRAVEL" (Canada's trusted India-Canada & international travel agency).`,
     `Occasion / Campaign: ${occasion || topic}.`,
     `Visual Direction: ${chosenStyle}`,
     trendNotes ? `2027 Trend Direction: ${trendNotes}` : '',
     `Typography & Exact Text Layout (render all text sharply with perfect spelling, zero extra gibberish text):`,
-    `- Top center subtle brand mark in tracked gold uppercase: "GURUJI TRAVEL"`,
-    `- Main hero headline in bold, high-contrast editorial serif (clean & legible): "${safeHeadline}"`,
-    `- Short subheadline in crisp clean sans-serif: "${safeSub}"`,
-    `- Minimal sleek footer bar at the bottom: "${safeCta}"`,
-    `Composition rules: Single breathtaking focal visual, balanced negative space, mobile-first Instagram legibility, high contrast between text and background, no watermarks, no distorted faces, no cluttered clipart.`,
+    `- Subtle minimal brand mark at top in small tracked uppercase warm ivory: "GURUJI TRAVEL"`,
+    `- Main hero headline in refined high-contrast editorial serif (clean, modern, never garish): "${safeHeadline}"`,
+    `- Short subheadline in light clean sans-serif: "${safeSub}"`,
+    `- Minimal sleek footer line at the very bottom: "${safeCta}"`,
+    `Strict quality rules: Must look like a real luxury travel campaign photographed by a human creative studio, NOT generic AI art. Avoid cliché airplane-with-fireworks clipart, neon glows, or busy icons. Crisp contrast, balanced negative space, no watermarks.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -393,10 +393,13 @@ export async function generateMarketingPoster({
 
   let whatsappPreview = null;
   if (sendPreviewToWhatsApp) {
+    const previewCaptionBlock = instagramCaption
+      ? `\n\nProposed Instagram Caption & Hashtags:\n${instagramCaption}`
+      : '';
     whatsappPreview = await sendWhatsAppImagePreview({
       toPhone: previewToPhone || config.officeAlertWhatsAppNumber,
       imageUrl: saved.publicUrl,
-      caption: `Poster Preview Ready (${saved.posterId})\n${headline || topic}\n\nReply "Approve & Post on Instagram" to publish to @${config.metaInstagramUsername}.`,
+      caption: `Poster Approval Needed (${saved.posterId})\n${headline || topic}${previewCaptionBlock}\n\nApprove karein toh main isse @${config.metaInstagramUsername} par publish kar doon?`,
     });
   }
 
@@ -411,7 +414,7 @@ export async function generateMarketingPoster({
     instagramAccount: `@${config.metaInstagramUsername}`,
     whatsappPreview,
     caption: instagramCaption || '',
-    note: 'Poster is saved and ready for preview. Ask owner for explicit approval before calling publish_instagram_post.',
+    note: 'MANDATORY APPROVAL GATE: Show the poster preview + full proposed Instagram caption + hashtags to the client first. NEVER call publish_instagram_post until the client explicitly approves all three.',
   };
 }
 
