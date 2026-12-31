@@ -233,9 +233,12 @@ router.post('/:id/execute', async (req, res) => {
         });
       }
       const cleanPhone = String(item.phone).replace(/[^\d]/g, '');
+      const rawDraft = String(item.message_draft || '').trim();
+      const isRoboticInternalNote = /^follow\s+up\s+with\b/i.test(rawDraft);
       const text =
-        item.message_draft ||
-        `Namaste ${item.client_name} ji! Main Maya bol rahi hoon Guruji Travel se. Aapke travel plan ke baare me follow-up kar rahi thi — kya hum flight/package options finalize karein?`;
+        rawDraft && !isRoboticInternalNote
+          ? rawDraft
+          : `Hi ${item.client_name}! 😊 Checking in from Guruji Travel regarding your travel enquiry — would you like us to share the latest flight options and fares?`;
 
       const version = config.metaGraphApiVersion || 'v27.0';
       const waRes = await fetch(

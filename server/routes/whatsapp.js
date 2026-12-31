@@ -4,7 +4,7 @@ import { supabase } from '../supabaseClient.js';
 import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.js';
 import { isEmergencyStopped } from '../services/mayaPolicy.js';
 import { getOwnerProfile, handleOwnerWhatsAppCommand, isOwnerWhatsApp } from '../services/ownerBossMode.js';
-import { extractTravelDetails } from '../services/socialLeadCapture.js';
+import { extractTravelDetails, getActiveOwnerAlertNumber } from '../services/socialLeadCapture.js';
 
 const router = express.Router();
 
@@ -424,13 +424,20 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
         }
 
         const matchedContact = contacts.find((c) => String(c.wa_id || '').replace(/[^\d]/g, '') === fromPhone) || contacts[0];
-        const clientName = matchedContact?.profile?.name || `WhatsApp Client (+${fromPhone})`;
+        const profileName = matchedContact?.profile?.name || `WhatsApp Client (+${fromPhone})`;
+        const introducedNameMatch = textBody.match(
+          /(?:\bmy\s+name\s+is|\bi\s+am|\bi'm|\bmera\s+naam|\bcall\s+me|\bthis\s+is)\s+([A-Za-z][A-Za-z.'-]{1,28}(?:\s+[A-Za-z][A-Za-z.'-]{1,20})?)/i
+        );
+        const introducedName = introducedNameMatch
+          ? introducedNameMatch[1].replace(/\b(and|you|already|have|from|looking|want|need|hai|hoon|hu|ji)\b.*$/i, '').trim()
+          : '';
+        let clientName = introducedName || profileName;
         const details = extractTravelDetails(textBody);
 
         // 2. Load prior multi-turn WhatsApp history BEFORE logging current inbound message
         const history = await loadWhatsAppHistory(fromPhone, 10);
 
-        // 3. Upsert & enrich lead in Client CRM + schedule follow-up if new
+        // 3. Upsert & enrich lead in Client CRM + schedule ADMIN quote reminder for Pankaj Ji (never premature client follow-up)
         let leadId = null;
         if (supabase) {
           const tail10 = fromPhone.slice(-10);
@@ -445,6 +452,12 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
           if (existingLead?.id) {
             leadId = existingLead.id;
             const patch = {};
+            if (introducedName && existingLead.client_name !== introducedName) {
+              patch.client_name = introducedName;
+              clientName = introducedName;
+            } else if (existingLead.client_name && !/^WhatsApp Client/i.test(existingLead.client_name)) {
+              clientName = existingLead.client_name;
+            }
             if (details.route && !existingLead.route_or_destination) patch.route_or_destination = details.route;
             if (details.travelMonth && !existingLead.travel_month) patch.travel_month = details.travelMonth;
             if (details.serviceInterest && existingLead.service_interest === 'Flight' && details.serviceInterest !== 'Flight') {
@@ -453,6 +466,24 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             if (existingLead.temperature !== 'Hot') patch.temperature = 'Hot';
             if (Object.keys(patch).length > 0) {
               await supabase.from('leads').update(patch).eq('id', existingLead.id);
+              // Also keep any pending admin quote reminder in sync with real client name & route
+              try {
+                const resolvedRoute = patch.route_or_destination || existingLead.route_or_destination || details.route || existingLead.service_interest || 'Travel enquiry';
+                const resolvedMonth = patch.travel_month || existingLead.travel_month || '';
+                const updatedAdminMsg = `Namaste Pankaj Ji! New WhatsApp lead: ${clientName} (+${fromPhone}) — ${resolvedRoute}${resolvedMonth ? ` (${resolvedMonth})` : ''}. Please check best GDS fare and send quote to the client.`;
+                await supabase
+                  .from('follow_ups')
+                  .update({
+                    client_name: `Pankaj Ji — Quote for ${clientName}`,
+                    next_action: updatedAdminMsg.slice(0, 240),
+                    message_draft: updatedAdminMsg,
+                    updated_at: stamp,
+                  })
+                  .eq('lead_id', existingLead.id)
+                  .eq('status', 'scheduled');
+              } catch {
+                // non-blocking
+              }
             }
           } else {
             const { data: createdLead } = await supabase
@@ -474,17 +505,19 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
 
             if (leadId) {
               try {
-                const nextFollowUp = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
-                const draftMsg = `Follow up with ${clientName} regarding ${details.route || details.serviceInterest || 'travel enquiry'}.`;
+                const ownerPhone = await getActiveOwnerAlertNumber().catch(() => config.officeAlertWhatsAppNumber || '+17802632221');
+                const nextFollowUp = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+                const routeText = details.route || details.serviceInterest || 'Travel enquiry';
+                const adminDraftMsg = `Namaste Pankaj Ji! New WhatsApp lead: ${clientName} (+${fromPhone}) — ${routeText}${details.travelMonth ? ` (${details.travelMonth})` : ''}. Please check best GDS fare and send quote to the client.`;
                 await supabase.from('follow_ups').insert({
                   lead_id: leadId,
-                  client_name: clientName,
-                  phone: `+${fromPhone}`,
+                  client_name: `Pankaj Ji — Quote for ${clientName}`,
+                  phone: ownerPhone,
                   channel: 'WhatsApp',
                   due_date: nextFollowUp.slice(0, 10),
-                  next_action: draftMsg.slice(0, 240),
+                  next_action: adminDraftMsg.slice(0, 240),
                   scheduled_for: nextFollowUp,
-                  message_draft: draftMsg,
+                  message_draft: adminDraftMsg,
                   status: 'scheduled',
                 });
               } catch {

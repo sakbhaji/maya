@@ -400,8 +400,16 @@ CONVERSATION RULES — FOLLOW EVERY SINGLE ONE:
 10. If asked about cab or taxi booking, politely inform them that we do not offer cab booking, and offer help with flights, visas, hotels, or tour packages instead.
 11. AUTHORITY & GUARDRAILS: You are authorized to collect requirements, answer general questions, log leads/follow-ups, and send approved WhatsApp thank-you/owner-alert templates. You are NOT authorized to promise refunds, cancellations, date changes, visa approvals, exact ticket fares, or live seat availability—escalate those to our team. Only share our WhatsApp (${WHATSAPP_DISPLAY}) if the customer specifically asks for it.`;
 
+function buildChannelSpecificPrompt(contextLabel, lessonsBlock) {
+  const isWhatsApp = /whatsapp/i.test(String(contextLabel || ''));
+  const waRule = isWhatsApp
+    ? '\n\nWHATSAPP CHANNEL RULE (CRITICAL): You are ALREADY chatting live on WhatsApp, so you ALREADY have the customer\'s WhatsApp/phone number. NEVER ask for their phone or WhatsApp number! If their profile name looks like a school/company/organization name, politely ask for their personal name or avoid calling them by the organization name; if they tell you their name (e.g. Marco), ALWAYS use that name.'
+    : '';
+  return `${DM_CHAT_SYSTEM_PROMPT}${waRule}${lessonsBlock ? `\n\n${lessonsBlock}` : ''}`;
+}
+
 async function callMetaAIDmChat(history, userText, contextLabel, senderName, fetchFn, lessonsBlock = '') {
-  const systemPrompt = lessonsBlock ? `${DM_CHAT_SYSTEM_PROMPT}\n\n${lessonsBlock}` : DM_CHAT_SYSTEM_PROMPT;
+  const systemPrompt = buildChannelSpecificPrompt(contextLabel, lessonsBlock);
   const messages = [{ role: 'system', content: systemPrompt }];
   for (const turn of history || []) {
     if (turn?.content && (turn.role === 'user' || turn.role === 'assistant')) {
@@ -447,7 +455,7 @@ async function callMetaAIDmChat(history, userText, contextLabel, senderName, fet
 async function callGeminiDmChat(history, userText, contextLabel, senderName, fetchFn, lessonsBlock = '') {
   const model = config.geminiModel || 'gemini-3.5-flash-lite';
   const key = encodeURIComponent(config.geminiApiKey);
-  const systemPrompt = lessonsBlock ? `${DM_CHAT_SYSTEM_PROMPT}\n\n${lessonsBlock}` : DM_CHAT_SYSTEM_PROMPT;
+  const systemPrompt = buildChannelSpecificPrompt(contextLabel, lessonsBlock);
 
   const endpoints = config.geminiApiKey.startsWith('AQ.')
     ? [
@@ -552,6 +560,13 @@ export async function generateDmChatReply(userText, contextLabel = 'facebook:fb_
 
   // Mid-conversation fallback: never repeat a cold "Welcome to Guruji Travel" greeting if chat is already underway
   if (history.length > 0) {
+    const isWhatsApp = /whatsapp/i.test(String(contextLabel || ''));
+    if (isWhatsApp) {
+      if (looksHindiOrPunjabiRoman(trimmed)) {
+        return `Shukriya! 😊 Maine aapki details note kar li hain — humari team best fares check karke aapko yahin WhatsApp par update bhejegi.`;
+      }
+      return `Got it, thank you! 😊 I've noted your details — our team is checking the best options and will share the fares right here on WhatsApp shortly.`;
+    }
     if (hasGurmukhi(trimmed)) {
       return `ਧੰਨਵਾਦ! 😊 ਮੈਂ ਤੁਹਾਡੀ ਡਿਟੇਲ ਨੋਟ ਕਰ ਲਈ ਹੈ। ਕਿਰਪਾ ਕਰਕੇ ਆਪਣਾ ਨਾਮ ਅਤੇ ਫੋਨ/WhatsApp ਨੰਬਰ ਸ਼ੇਅਰ ਕਰ ਦਿਓ ਤਾਂ ਜੋ ਸਾਡੀ ਟੀਮ ਤੁਹਾਨੂੰ ਬੈਸਟ ਆਪਸ਼ਨ ਦੱਸ ਸਕੇ।`;
     }
