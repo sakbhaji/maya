@@ -1,0 +1,517 @@
+import crypto from 'crypto';
+import { config, isGeminiConfigured, isWhatsAppConfigured } from '../config.js';
+import { supabase } from '../supabaseClient.js';
+
+export const POSTER_STORE_SESSION_TITLE = '__MAYA_POSTER_STORE__';
+let cachedPosterSessionId = null;
+const memoryPosterFallback = new Map();
+
+const GEMINI_IMAGE_MODELS = [
+  'gemini-3.1-flash-image',
+  'gemini-2.5-flash-image',
+  'gemini-nano-banana-3',
+  'gemini-3-pro-image',
+  'gemini-3.1-flash-lite-image',
+];
+
+const SUPPORTED_ASPECT_RATIOS = new Set(['1:1', '4:5', '3:4', '9:16', '16:9', '4:3']);
+
+async function getPosterStoreSessionId() {
+  if (!supabase) return null;
+  if (cachedPosterSessionId) return cachedPosterSessionId;
+  try {
+    const { data: existing } = await supabase
+      .from('chat_sessions')
+      .select('id')
+      .eq('title', POSTER_STORE_SESSION_TITLE)
+      .limit(1);
+    if (existing && existing[0]?.id) {
+      cachedPosterSessionId = existing[0].id;
+      return cachedPosterSessionId;
+    }
+    const { data: created, error } = await supabase
+      .from('chat_sessions')
+      .insert({ title: POSTER_STORE_SESSION_TITLE })
+      .select('id')
+      .single();
+    if (!error && created?.id) {
+      cachedPosterSessionId = created.id;
+      return cachedPosterSessionId;
+    }
+  } catch {
+    // fallback to in-memory store
+  }
+  return null;
+}
+
+export async function saveGeneratedPoster({
+  base64Data,
+  mimeType = 'image/png',
+  topic = '',
+  headline = '',
+  aspectRatio = '4:5',
+  modelUsed = '',
+  caption = '',
+}) {
+  const posterId = `gtp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : 'png';
+  const record = {
+    posterId,
+    ext,
+    mimeType,
+    topic,
+    headline,
+    aspectRatio,
+    modelUsed,
+    caption,
+    createdAt: new Date().toISOString(),
+    base64Data,
+  };
+
+  memoryPosterFallback.set(posterId, record);
+  if (memoryPosterFallback.size > 20) {
+    const oldestKey = memoryPosterFallback.keys().next().value;
+    memoryPosterFallback.delete(oldestKey);
+  }
+
+  const sessionId = await getPosterStoreSessionId();
+  if (supabase && sessionId) {
+    try {
+      await supabase.from('chat_messages').insert({
+        session_id: sessionId,
+        role: 'system',
+        content: JSON.stringify(record),
+        actions_json: [{ posterId, topic, headline, mimeType, modelUsed, createdAt: record.createdAt }],
+      });
+    } catch (err) {
+      console.warn('[PosterStudio] Supabase poster persist warning:', err.message);
+    }
+  }
+
+  const publicBase = (config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+  return {
+    posterId,
+    mimeType,
+    ext,
+    publicUrl: `${publicBase}/api/posters/${posterId}.${ext}`,
+    sizeKb: Math.round((base64Data.length * 0.75) / 1024),
+  };
+}
+
+export async function getStoredPosterById(rawId) {
+  const posterId = String(rawId || '').replace(/\.(png|jpe?g|webp)$/i, '').trim();
+  if (!posterId) return null;
+
+  if (memoryPosterFallback.has(posterId)) {
+    return memoryPosterFallback.get(posterId);
+  }
+
+  const sessionId = await getPosterStoreSessionId();
+  if (!supabase || !sessionId) return null;
+
+  try {
+    const { data } = await supabase
+      .from('chat_messages')
+      .select('content')
+      .eq('session_id', sessionId)
+      .ilike('content', `%"posterId":"${posterId}"%`)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (data && data[0]?.content) {
+      const parsed = JSON.parse(data[0].content);
+      memoryPosterFallback.set(posterId, parsed);
+      return parsed;
+    }
+  } catch (err) {
+    console.warn('[PosterStudio] Fetch poster error:', err.message);
+  }
+  return null;
+}
+
+export async function listStoredPosters(limit = 12) {
+  const sessionId = await getPosterStoreSessionId();
+  if (!supabase || !sessionId) {
+    return Array.from(memoryPosterFallback.values())
+      .slice(-limit)
+      .reverse()
+      .map(({ base64Data, ...meta }) => ({
+        ...meta,
+        publicUrl: `${(config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '')}/api/posters/${meta.posterId}.${meta.ext || 'png'}`,
+      }));
+  }
+  try {
+    const { data } = await supabase
+      .from('chat_messages')
+      .select('actions_json, created_at')
+      .eq('session_id', sessionId)
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    const publicBase = (config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+    return (data || [])
+      .map((row) => (Array.isArray(row.actions_json) ? row.actions_json[0] : null))
+      .filter((m) => m && m.posterId)
+      .map((m) => ({
+        ...m,
+        publicUrl: `${publicBase}/api/posters/${m.posterId}.${String(m.mimeType || '').includes('jpeg') ? 'jpg' : 'png'}`,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function buildArtDirectedPosterPrompt({
+  topic,
+  occasion = '',
+  headline = '',
+  subheadline = '',
+  ctaText = '',
+  aspectRatio = '4:5',
+  stylePreset = 'luxury-editorial',
+  trendNotes = '',
+  customPrompt = '',
+}) {
+  if (customPrompt && customPrompt.trim().length > 40) {
+    return customPrompt.trim();
+  }
+
+  const safeHeadline = (headline || topic || 'GURUJI TRAVEL').trim();
+  const safeSub = (subheadline || 'Your Trusted Canada–India Travel Partner').trim();
+  const safeCta = (ctaText || '+1 780-263-2221  •  @gurujiinternationaltravel').trim();
+
+  const styleDirections = {
+    'luxury-editorial':
+      'Ultra-refined 2027 luxury travel magazine editorial aesthetic. Deep midnight navy (#0B1D3A) atmospheric backdrop with warm champagne gold (#D4AF37) light accents, subtle bokeh glow, crisp architectural composition, generous negative space, zero clutter.',
+    'festive-warm':
+      'Modern upscale festive celebration poster with rich midnight indigo, warm golden celebration lights/fireworks, refined gold foil typography, and subtle luxury aviation/travel motif. Clean, modern, never cluttered.',
+    'minimal-modern':
+      'Clean contemporary 2027 Instagram Swiss-editorial travel poster. Warm ivory and deep navy contrast, bold high-contrast serif headline, sleek photographic focal point, minimal geometric accents.',
+    'bold-promo':
+      'High-converting 2027 travel deal social post. Clean luxury dark navy gradient canvas, crisp commercial airplane wing / iconic skyline hero shot, bold readable gold-and-white typography, sleek minimal CTA pill.',
+  };
+
+  const chosenStyle = styleDirections[stylePreset] || styleDirections['luxury-editorial'];
+
+  return [
+    `Create a polished, agency-grade Instagram marketing poster (${aspectRatio} aspect ratio) for "GURUJI TRAVEL" (a premium Canada-to-India & international travel agency).`,
+    `Occasion / Campaign: ${occasion || topic}.`,
+    `Visual Direction: ${chosenStyle}`,
+    trendNotes ? `2027 Trend Direction: ${trendNotes}` : '',
+    `Typography & Exact Text Layout (render all text sharply with perfect spelling, zero extra gibberish text):`,
+    `- Top center subtle brand mark in tracked gold uppercase: "GURUJI TRAVEL"`,
+    `- Main hero headline in bold, high-contrast editorial serif (clean & legible): "${safeHeadline}"`,
+    `- Short subheadline in crisp clean sans-serif: "${safeSub}"`,
+    `- Minimal sleek footer bar at the bottom: "${safeCta}"`,
+    `Composition rules: Single breathtaking focal visual, balanced negative space, mobile-first Instagram legibility, high contrast between text and background, no watermarks, no distorted faces, no cluttered clipart.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function generateWithGeminiImage(prompt, aspectRatio = '4:5') {
+  if (!isGeminiConfigured) {
+    return { ok: false, error: 'GEMINI_API_KEY is not configured.', quotaExceeded: false };
+  }
+  const key = encodeURIComponent(config.geminiApiKey);
+  const errors = [];
+  let quotaCount = 0;
+
+  for (const model of GEMINI_IMAGE_MODELS) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35000);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseModalities: ['IMAGE', 'TEXT'],
+            imageConfig: { aspectRatio },
+          },
+        }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const parts = data?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p.inlineData?.data);
+        if (imgPart?.inlineData?.data) {
+          return {
+            ok: true,
+            base64Data: imgPart.inlineData.data,
+            mimeType: imgPart.inlineData.mimeType || 'image/png',
+            modelUsed: model,
+          };
+        }
+        errors.push(`${model}: no image returned`);
+      } else {
+        const msg = data?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 429) quotaCount += 1;
+        errors.push(`${model} (${res.status}): ${msg.slice(0, 120)}`);
+      }
+    } catch (err) {
+      errors.push(`${model}: ${err.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return {
+    ok: false,
+    quotaExceeded: quotaCount > 0,
+    error: errors.join(' | ').slice(0, 350),
+  };
+}
+
+async function generateWithOpenAIImage(prompt, aspectRatio = '4:5') {
+  const openAiKey = (process.env.OPENAI_API_KEY || '').trim();
+  if (!openAiKey) return { ok: false, error: 'OPENAI_API_KEY not configured' };
+
+  const sizeMap = {
+    '1:1': '1024x1024',
+    '4:5': '1024x1536',
+    '3:4': '1024x1536',
+    '9:16': '1024x1536',
+    '16:9': '1536x1024',
+    '4:3': '1536x1024',
+  };
+  const res = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${openAiKey}`,
+    },
+    body: JSON.stringify({
+      model: 'gpt-image-1',
+      prompt,
+      size: sizeMap[aspectRatio] || '1024x1536',
+      quality: 'high',
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data?.data?.[0]?.b64_json) {
+    return {
+      ok: true,
+      base64Data: data.data[0].b64_json,
+      mimeType: 'image/png',
+      modelUsed: 'openai/gpt-image-1',
+    };
+  }
+  return { ok: false, error: data?.error?.message || `OpenAI HTTP ${res.status}` };
+}
+
+export async function sendWhatsAppImagePreview({ toPhone, imageUrl, caption = '' }) {
+  if (!isWhatsAppConfigured) {
+    return { sent: false, reason: 'WhatsApp Cloud API not configured' };
+  }
+  const cleanTo = String(toPhone || config.officeAlertWhatsAppNumber || '+17802632221').replace(/[^\d]/g, '');
+  if (!cleanTo || cleanTo.length < 10) {
+    return { sent: false, reason: 'Invalid destination phone number' };
+  }
+  const res = await fetch(
+    `https://graph.facebook.com/${config.metaGraphApiVersion}/${config.whatsappPhoneNumberId}/messages`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.whatsappToken}`,
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        to: cleanTo,
+        type: 'image',
+        image: {
+          link: imageUrl,
+          caption: caption.slice(0, 1000),
+        },
+      }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { sent: false, reason: data?.error?.message || `HTTP ${res.status}` };
+  }
+  return { sent: true, toPhone: `+${cleanTo}`, messageId: data?.messages?.[0]?.id || null };
+}
+
+export async function generateMarketingPoster({
+  topic,
+  occasion = '',
+  headline = '',
+  subheadline = '',
+  ctaText = '',
+  aspectRatio = '4:5',
+  stylePreset = 'luxury-editorial',
+  trendNotes = '',
+  customPrompt = '',
+  instagramCaption = '',
+  sendPreviewToWhatsApp = false,
+  previewToPhone = '',
+}) {
+  const safeRatio = SUPPORTED_ASPECT_RATIOS.has(aspectRatio) ? aspectRatio : '4:5';
+  const prompt = buildArtDirectedPosterPrompt({
+    topic,
+    occasion,
+    headline,
+    subheadline,
+    ctaText,
+    aspectRatio: safeRatio,
+    stylePreset,
+    trendNotes,
+    customPrompt,
+  });
+
+  let gen = await generateWithGeminiImage(prompt, safeRatio);
+  if (!gen.ok && process.env.OPENAI_API_KEY) {
+    gen = await generateWithOpenAIImage(prompt, safeRatio);
+  }
+
+  if (!gen.ok) {
+    return {
+      ok: false,
+      needsBilling: Boolean(gen.quotaExceeded),
+      error: gen.error,
+      message: gen.quotaExceeded
+        ? 'Gemini Image / Nano Banana models currently return HTTP 429 (free-tier image quota is 0). Enable billing on Google AI Studio for GEMINI_API_KEY (or add OPENAI_API_KEY) to unlock instant automated poster generation inside MAYA.'
+        : `Image generation failed: ${gen.error}`,
+      artDirectedPrompt: prompt,
+      suggestedCaption: instagramCaption || null,
+      aspectRatio: safeRatio,
+    };
+  }
+
+  const saved = await saveGeneratedPoster({
+    base64Data: gen.base64Data,
+    mimeType: gen.mimeType,
+    topic: topic || occasion,
+    headline: headline || topic,
+    aspectRatio: safeRatio,
+    modelUsed: gen.modelUsed,
+    caption: instagramCaption,
+  });
+
+  let whatsappPreview = null;
+  if (sendPreviewToWhatsApp) {
+    whatsappPreview = await sendWhatsAppImagePreview({
+      toPhone: previewToPhone || config.officeAlertWhatsAppNumber,
+      imageUrl: saved.publicUrl,
+      caption: `Poster Preview Ready (${saved.posterId})\n${headline || topic}\n\nReply "Approve & Post on Instagram" to publish to @${config.metaInstagramUsername}.`,
+    });
+  }
+
+  return {
+    ok: true,
+    posterId: saved.posterId,
+    publicUrl: saved.publicUrl,
+    mimeType: saved.mimeType,
+    sizeKb: saved.sizeKb,
+    aspectRatio: safeRatio,
+    modelUsed: gen.modelUsed,
+    instagramAccount: `@${config.metaInstagramUsername}`,
+    whatsappPreview,
+    caption: instagramCaption || '',
+    note: 'Poster is saved and ready for preview. Ask owner for explicit approval before calling publish_instagram_post.',
+  };
+}
+
+export async function publishInstagramPost({
+  posterId = '',
+  imageUrl = '',
+  caption = '',
+  approvedByClient = false,
+}) {
+  if (approvedByClient !== true) {
+    throw new Error('Explicit owner approval (approved_by_client: true) is required before publishing to Instagram.');
+  }
+
+  const igAccountId = config.metaInstagramAccountId;
+  const token = config.metaSystemUserToken || config.metaPageAccessToken || config.instagramAccessToken;
+  if (!igAccountId || !token) {
+    throw new Error('Meta Instagram Account ID or Access Token is not configured.');
+  }
+
+  let resolvedUrl = String(imageUrl || '').trim();
+  if (!resolvedUrl && posterId) {
+    const poster = await getStoredPosterById(posterId);
+    if (!poster) throw new Error(`Poster ${posterId} not found.`);
+    const publicBase = (config.publicBaseUrl || 'https://www.gurujitravel.online').replace(/\/+$/, '');
+    resolvedUrl = `${publicBase}/api/posters/${poster.posterId}.${poster.ext || 'png'}`;
+    if (!caption && poster.caption) caption = poster.caption;
+  }
+
+  if (!resolvedUrl || !resolvedUrl.startsWith('https://')) {
+    throw new Error('Instagram publishing requires a publicly accessible HTTPS image_url.');
+  }
+
+  // Step 1: Create IG Media Container
+  const createRes = await fetch(
+    `https://graph.facebook.com/${config.metaGraphApiVersion}/${igAccountId}/media`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image_url: resolvedUrl,
+        caption: String(caption || '').slice(0, 2200),
+        access_token: token,
+      }),
+    }
+  );
+  const createData = await createRes.json().catch(() => ({}));
+  if (!createRes.ok || !createData?.id) {
+    throw new Error(`Instagram container creation failed: ${createData?.error?.message || createRes.status}`);
+  }
+
+  const creationId = createData.id;
+
+  // Step 2: Brief status check (Meta processes image containers in 2-6s)
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const statusRes = await fetch(
+      `https://graph.facebook.com/${config.metaGraphApiVersion}/${creationId}?fields=status_code&access_token=${encodeURIComponent(token)}`
+    );
+    const statusData = await statusRes.json().catch(() => ({}));
+    if (statusData?.status_code === 'FINISHED') break;
+    if (statusData?.status_code === 'ERROR') {
+      throw new Error('Instagram media processing failed (status_code=ERROR).');
+    }
+  }
+
+  // Step 3: Publish Container
+  const pubRes = await fetch(
+    `https://graph.facebook.com/${config.metaGraphApiVersion}/${igAccountId}/media_publish`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        creation_id: creationId,
+        access_token: token,
+      }),
+    }
+  );
+  const pubData = await pubRes.json().catch(() => ({}));
+  if (!pubRes.ok || !pubData?.id) {
+    throw new Error(`Instagram publish failed: ${pubData?.error?.message || pubRes.status}`);
+  }
+
+  // Optional permalink lookup
+  let permalink = `https://www.instagram.com/${config.metaInstagramUsername}/`;
+  try {
+    const permRes = await fetch(
+      `https://graph.facebook.com/${config.metaGraphApiVersion}/${pubData.id}?fields=permalink&access_token=${encodeURIComponent(token)}`
+    );
+    const permData = await permRes.json().catch(() => ({}));
+    if (permData?.permalink) permalink = permData.permalink;
+  } catch {
+    // non-blocking
+  }
+
+  return {
+    ok: true,
+    published: true,
+    instagramMediaId: pubData.id,
+    account: `@${config.metaInstagramUsername}`,
+    permalink,
+    imageUrl: resolvedUrl,
+  };
+}

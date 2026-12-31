@@ -33,6 +33,7 @@ import skillsRoutes from './routes/skills.js';
 import manychatRoutes from './routes/manychat.js';
 import mayaBrainRoutes from './routes/mayaBrain.js';
 import inboxRoutes from './routes/inbox.js';
+import postersRoutes from './routes/posters.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -69,6 +70,7 @@ app.use('/api/campaigns', campaignsRoutes);
 app.use('/api/google', googleWorkspaceRoutes);
 app.use('/api/invoices', invoicesRoutes);
 app.use('/api/skills', skillsRoutes);
+app.use('/api/posters', postersRoutes);
 
 // Public legal pages (no authentication required, works in both Vercel and standalone Node)
 const legalPages = {

@@ -18,6 +18,7 @@ import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, 
 import { initiateOutboundPlivoCall } from './services/plivoCallService.js';
 import { searchCheapestFlights } from './services/flightSearch.js';
 import { createWhatsAppTemplate, listWhatsAppTemplates, sendWhatsAppTemplate } from './routes/whatsapp.js';
+import { generateMarketingPoster, publishInstagramPost } from './services/posterStudio.js';
 import {
   appendVerifiedActionReceipt,
   verifyAndSanitizeMayaReply,
@@ -69,6 +70,10 @@ You HAVE direct live backend tools for:
    - NEVER tell Pankaj Ji or Avadh Ji to manually copy-paste templates into Meta Business Manager!
    - Whenever an owner asks you to check templates, create/submit new automation templates (e.g. passport request, flight quote follow-up, visa reminder, invoice reminder), or approve a set of template drafts, IMMEDIATELY call \`create_whatsapp_template\` for each template with clean lowercase_snake_case names, category "UTILITY", language "en_US", and realistic example_values for every {{1}}, {{2}} placeholder — then report the real Meta Template ID and live status (PENDING / APPROVED).
    - When you need to message a client outside the 24-hour window, first call \`list_whatsapp_templates\` to check which templates are APPROVED, and use \`send_whatsapp_template\` if an approved template fits (or proactively propose & submit a new UTILITY template via \`create_whatsapp_template\` when authorized by an owner).
+7. **Instagram Poster Design & Publishing Studio (Poster Design Director)**:
+   - You CAN design modern 2026–2027 Instagram/Facebook travel posters using \`generate_marketing_poster\` (following the \`poster-design-director\` skill, Guruji Travel's navy/gold brand kit, and optional live \`search_web\` trend check) and publish approved posts to \`@gurujiinternationaltravel\` via \`publish_instagram_post\`.
+   - Always preview the generated poster first (with a ready-to-post caption + hashtags). NEVER call \`publish_instagram_post\` without explicit owner approval (\`approved_by_client: true\`).
+   - If \`generate_marketing_poster\` reports \`needsBilling: true\` (image model quota 429 on free tier), tell the owner honestly and share the ready-to-use art-directed prompt + caption.
 
 ## 3. Calm Gmail Display Rule (MANDATORY)
 - NEVER clutter the reply with promotional, spam, or unimportant emails.
@@ -734,9 +739,52 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'generate_marketing_poster',
+      description:
+        'Design and generate a modern, agency-grade Instagram/Facebook marketing poster for Guruji Travel (4:5 portrait default, 1:1 square, or 9:16 story), store it at a public HTTPS URL, and optionally send a preview image directly to WhatsApp.',
+      parameters: {
+        type: 'object',
+        required: ['topic', 'headline'],
+        properties: {
+          topic: { type: 'string', description: 'Campaign or post theme, e.g. Happy New Year 2027 Guruji Travel' },
+          occasion: { type: 'string', description: 'Festival, season, or promo occasion' },
+          headline: { type: 'string', description: 'Short punchy headline (max 3-5 words), e.g. HAPPY NEW YEAR 2027' },
+          subheadline: { type: 'string', description: 'Short clean subheadline (max 6-8 words)' },
+          cta_text: { type: 'string', description: 'Footer contact strip, default +1 780-263-2221 | @gurujiinternationaltravel' },
+          aspect_ratio: { type: 'string', enum: ['4:5', '1:1', '9:16', '16:9'], description: 'Default 4:5 for Instagram Feed' },
+          style_preset: { type: 'string', enum: ['luxury-editorial', 'festive-warm', 'minimal-modern', 'bold-promo'] },
+          trend_notes: { type: 'string', description: 'Optional 2027 visual trend notes from search_web' },
+          instagram_caption: { type: 'string', description: 'Ready-to-post Instagram caption + hashtags' },
+          send_preview_to_whatsapp: { type: 'boolean', description: 'If true, sends the generated poster image directly to owner WhatsApp for approval' },
+          preview_to_phone: { type: 'string', description: 'Optional WhatsApp number for preview' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'publish_instagram_post',
+      description:
+        'Publish an approved poster image and caption directly to Guruji Travel Instagram (@gurujiinternationaltravel) via Meta Graph API v27.0. STRICTLY requires explicit owner approval (approved_by_client: true).',
+      parameters: {
+        type: 'object',
+        required: ['caption', 'approved_by_client'],
+        properties: {
+          poster_id: { type: 'string', description: 'Poster ID returned by generate_marketing_poster' },
+          image_url: { type: 'string', description: 'Optional public HTTPS image URL if not using poster_id' },
+          caption: { type: 'string', description: 'Final Instagram caption and hashtags' },
+          approved_by_client: { type: 'boolean', description: 'Must be true ONLY after explicit owner approval' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_web',
       description:
-        'Search the live internet via Google Search for up-to-date public travel info, visa rules, exchange rates, airline baggage policies, or weather.',
+        'Search the live internet via Google Search for up-to-date public travel info, visa rules, exchange rates, airline baggage policies, weather, or latest 2026-2027 Instagram design trends.',
       parameters: {
         type: 'object',
         required: ['query'],
@@ -1349,6 +1397,49 @@ async function executeTool(name, args = {}, context = {}) {
           summary: result.ok
             ? `Checked Google Flights: ${result.route} (${result.outboundDate})`
             : `Flight search unavailable (${result.error})`,
+        },
+      };
+    }
+    case 'generate_marketing_poster': {
+      const res = await generateMarketingPoster({
+        topic: args.topic,
+        occasion: args.occasion || args.topic,
+        headline: args.headline,
+        subheadline: args.subheadline || '',
+        ctaText: args.cta_text || '',
+        aspectRatio: args.aspect_ratio || '4:5',
+        stylePreset: args.style_preset || 'luxury-editorial',
+        trendNotes: args.trend_notes || '',
+        instagramCaption: args.instagram_caption || '',
+        sendPreviewToWhatsApp: Boolean(args.send_preview_to_whatsapp),
+        previewToPhone: args.preview_to_phone || '',
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: res.ok
+            ? `Designed poster ${res.posterId} (${res.modelUsed})`
+            : res.needsBilling
+            ? 'Poster brief ready (Gemini Image billing required)'
+            : 'Poster generation failed',
+        },
+      };
+    }
+    case 'publish_instagram_post': {
+      const res = await publishInstagramPost({
+        posterId: args.poster_id || '',
+        imageUrl: args.image_url || '',
+        caption: args.caption || '',
+        approvedByClient: Boolean(args.approved_by_client),
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: `Published Instagram post to ${res.account}`,
         },
       };
     }
