@@ -403,7 +403,7 @@ export async function sendWhatsAppHello({
 /**
  * Resolve the live destination WhatsApp number for new lead alerts:
  * 1) Latest `owner_alert_whatsapp:` config saved in Supabase `maya_memory` (`scope: 'system_config'`)
- * 2) `config.officeAlertWhatsAppNumber` (defaults to Pankaj Ji's Office WhatsApp +1 587-306-2221)
+ * 2) `config.officeAlertWhatsAppNumber` (defaults to Pankaj Ji's Official Office WhatsApp +1 780-263-2221)
  * 3) Fallback `config.ownerWhatsAppNumber`
  */
 export async function getActiveOwnerAlertNumber() {
@@ -419,7 +419,79 @@ export async function getActiveOwnerAlertNumber() {
   } catch {
     // fall back to static config
   }
-  return config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber || '+15873062221';
+  return config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber || '+17802632221';
+}
+
+/**
+ * Send a free-form WhatsApp text message (works inside 24h active session window).
+ */
+export async function sendWhatsAppDirectText({
+  toPhone = '',
+  message = '',
+  clientName = '',
+  leadId = null,
+  fetchFn = fetch,
+} = {}) {
+  const resolvedTarget = String(toPhone || '').trim() || (await getActiveOwnerAlertNumber());
+  const digits = resolvedTarget.replace(/\D/g, '');
+  const cleanMsg = String(message || '').trim().slice(0, 4000);
+  if (!isWhatsAppConfigured || !digits || digits.length < 10 || !cleanMsg) {
+    return { sent: false, status: 'invalid_or_not_configured', toPhone: resolvedTarget || null };
+  }
+
+  try {
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+    const res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.whatsappToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: digits,
+          type: 'text',
+          text: { body: cleanMsg },
+        }),
+      },
+      GRAPH_TIMEOUT_MS
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        sent: false,
+        status: 'api_error',
+        toPhone: `+${digits}`,
+        reason: data?.error?.message || `WhatsApp text HTTP ${res.status}`,
+      };
+    }
+
+    const messageId = data?.messages?.[0]?.id || null;
+    if (supabase) {
+      try {
+        await supabase.from('whatsapp_messages').insert({
+          wa_message_id: messageId,
+          phone_number: `+${digits}`,
+          client_name: clientName || null,
+          lead_id: leadId,
+          direction: 'Outbound',
+          message_text: cleanMsg,
+          replied_by_maya: true,
+          delivery_status: 'Sent',
+        });
+      } catch {
+        // non-blocking
+      }
+    }
+
+    return { sent: true, status: 'sent', messageId, toPhone: `+${digits}` };
+  } catch (err) {
+    return { sent: false, status: 'api_error', toPhone: `+${digits}`, reason: err.message };
+  }
 }
 
 /**

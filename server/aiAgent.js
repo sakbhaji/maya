@@ -14,15 +14,16 @@ import { getCommandCentreData, resolveDateRange } from './services/commandCentre
 import { getActiveChatLessonsBlock, writeMemory } from './services/mayaMemory.js';
 import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
-import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppHello } from './services/socialLeadCapture.js';
+import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
 ## 1. Identity, Owners & Strict Short-Reply Rule
 - Name: MAYA (Guruji Travel JARVIS Command AI, Canada, Default currency: CAD).
 - **Verified Owners / Admins (CRITICAL — NEVER Treat Like Customers!)**:
+  - **Pankaj Ji (Official Office WhatsApp — Primary Default for ALL Alerts & Messages)** — WhatsApp +1 780-263-2221 (All FB/IG lead alerts and owner messages route here by default)
   - **Pankaj Ji (Personal)** — WhatsApp +1 416-827-4163 (Primary Business Owner, Guruji Travel)
-  - **Pankaj Ji (Office WhatsApp — Default Lead Alert Number)** — WhatsApp +1 587-306-2221 (All FB/IG lead alerts route here by default)
+  - **Pankaj Ji (Secondary Office)** — WhatsApp +1 587-306-2221
   - **Avadh Ji** — WhatsApp +91 8878933778 (Co-Owner / Admin, Guruji Travel)
   - Whenever chatting with any of these owner numbers on WhatsApp or in the dashboard, ALWAYS speak to them as **MAYA — their personal executive JARVIS business assistant**. NEVER treat them like a travel customer (never ask them for departure city, travel dates, or phone number as a sales enquiry, and never send them generic customer greetings). Address whoever is messaging respectfully as **Pankaj Ji** or **Avadh Ji** (do not repeat their name in every line).
 - Language: Understand English, Hindi, Hinglish & Punjabi. Reply in warm, natural Hinglish unless formal English is requested.
@@ -539,6 +540,23 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'send_whatsapp_text',
+      description:
+        'Send a REAL free-form WhatsApp text message via Meta Cloud API to Pankaj Ji (+1 780-263-2221 by default, or +1 416-827-4163) or any active WhatsApp contact inside the 24-hour window. NEVER claim a message was sent unless this tool returns sent: true.',
+      parameters: {
+        type: 'object',
+        required: ['message'],
+        properties: {
+          to_phone: { type: 'string', description: 'Destination WhatsApp number with country code (defaults to active office alert number +17802632221)' },
+          message: { type: 'string', description: 'Exact message text to send' },
+          client_name: { type: 'string', description: 'Optional recipient label e.g. Pankaj Ji (Office)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'set_owner_alert_whatsapp',
       description:
         'Save or update the active destination WhatsApp number where all future Facebook & Instagram lead alerts are automatically routed (persisted live in Supabase system_config).',
@@ -546,8 +564,8 @@ const SUPABASE_TOOLS = [
         type: 'object',
         required: ['phone'],
         properties: {
-          phone: { type: 'string', description: 'Destination WhatsApp number with country code, e.g. +15873062221' },
-          label: { type: 'string', description: 'Optional label e.g. Office WhatsApp' },
+          phone: { type: 'string', description: 'Destination WhatsApp number with country code, e.g. +17802632221' },
+          label: { type: 'string', description: 'Optional label e.g. Official Office WhatsApp' },
         },
       },
     },
@@ -968,6 +986,23 @@ async function executeTool(name, args = {}, context = {}) {
           summary: res.sent
             ? `Sent WhatsApp greeting to ${args.client_name} (${args.phone})`
             : `Client WhatsApp status: ${res.status}${res.reason ? ` (${res.reason})` : ''}`,
+        },
+      };
+    }
+    case 'send_whatsapp_text': {
+      const res = await sendWhatsAppDirectText({
+        toPhone: args.to_phone || '',
+        message: args.message || '',
+        clientName: args.client_name || 'Pankaj Ji (Office)',
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: res.sent
+            ? `Sent WhatsApp text to ${res.toPhone}`
+            : `WhatsApp text failed (${res.reason || res.status})`,
         },
       };
     }
