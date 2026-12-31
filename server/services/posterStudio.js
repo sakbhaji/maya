@@ -1,10 +1,15 @@
 import crypto from 'crypto';
-import { config, isGeminiConfigured, isWhatsAppConfigured } from '../config.js';
+import { config, isGeminiConfigured, isMetaAIConfigured, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 
 export const POSTER_STORE_SESSION_TITLE = '__MAYA_POSTER_STORE__';
 let cachedPosterSessionId = null;
 const memoryPosterFallback = new Map();
+
+const META_MUSE_IMAGE_MODELS = [
+  'muse-image-2.0',
+  'muse-image-1.0',
+];
 
 const GEMINI_IMAGE_MODELS = [
   'gemini-3.1-flash-image',
@@ -207,6 +212,75 @@ export function buildArtDirectedPosterPrompt({
     .join('\n');
 }
 
+async function generateWithMetaMuseImage(prompt, aspectRatio = '4:5') {
+  if (!isMetaAIConfigured) {
+    return { ok: false, error: 'META_AI_API_KEY is not configured.', authError: false };
+  }
+  const sizeMap = {
+    '1:1': '1024x1024',
+    '4:5': '1024x1280',
+    '3:4': '1024x1365',
+    '9:16': '1024x1792',
+    '16:9': '1792x1024',
+    '4:3': '1365x1024',
+  };
+  const base = (config.metaAiBaseUrl || 'https://api.meta.ai/v1').replace(/\/+$/, '');
+  const errors = [];
+  let authError = false;
+
+  for (const model of META_MUSE_IMAGE_MODELS) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 40000);
+    try {
+      const res = await fetch(`${base}/images/generations`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.metaAiApiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          prompt,
+          size: sizeMap[aspectRatio] || '1024x1280',
+          response_format: 'b64_json',
+        }),
+        signal: controller.signal,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.data?.[0]?.b64_json) {
+        return {
+          ok: true,
+          base64Data: data.data[0].b64_json,
+          mimeType: 'image/png',
+          modelUsed: `meta/${model}`,
+        };
+      }
+      if (res.ok && data?.data?.[0]?.url) {
+        const imgRes = await fetch(data.data[0].url);
+        if (imgRes.ok) {
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          return {
+            ok: true,
+            base64Data: buf.toString('base64'),
+            mimeType: imgRes.headers.get('content-type') || 'image/png',
+            modelUsed: `meta/${model}`,
+          };
+        }
+      }
+      const msg = data?.error?.message || `HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 403) authError = true;
+      errors.push(`${model} (${res.status}): ${msg.slice(0, 120)}`);
+      if (res.status === 401) break;
+    } catch (err) {
+      errors.push(`${model}: ${err.message}`);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { ok: false, authError, error: errors.join(' | ').slice(0, 350) };
+}
+
 async function generateWithGeminiImage(prompt, aspectRatio = '4:5') {
   if (!isGeminiConfigured) {
     return { ok: false, error: 'GEMINI_API_KEY is not configured.', quotaExceeded: false };
@@ -362,19 +436,33 @@ export async function generateMarketingPoster({
     customPrompt,
   });
 
-  let gen = await generateWithGeminiImage(prompt, safeRatio);
+  // Priority 1: Meta Model API — Muse Image 2.0 / 1.0 (clean lettering, zero watermark, built-in search)
+  // Priority 2: Google Gemini / Nano Banana Image
+  // Priority 3: OpenAI gpt-image-1 (optional)
+  const providerErrors = [];
+  let gen = { ok: false };
+
+  if (isMetaAIConfigured) {
+    gen = await generateWithMetaMuseImage(prompt, safeRatio);
+    if (!gen.ok) providerErrors.push(`Meta Muse: ${gen.error}`);
+  }
+  if (!gen.ok && isGeminiConfigured) {
+    gen = await generateWithGeminiImage(prompt, safeRatio);
+    if (!gen.ok) providerErrors.push(`Gemini Image: ${gen.error}`);
+  }
   if (!gen.ok && process.env.OPENAI_API_KEY) {
     gen = await generateWithOpenAIImage(prompt, safeRatio);
+    if (!gen.ok) providerErrors.push(`OpenAI Image: ${gen.error}`);
   }
 
   if (!gen.ok) {
     return {
       ok: false,
       needsBilling: Boolean(gen.quotaExceeded),
-      error: gen.error,
-      message: gen.quotaExceeded
-        ? 'Gemini Image / Nano Banana models currently return HTTP 429 (free-tier image quota is 0). Enable billing on Google AI Studio for GEMINI_API_KEY (or add OPENAI_API_KEY) to unlock instant automated poster generation inside MAYA.'
-        : `Image generation failed: ${gen.error}`,
+      needsValidKey: providerErrors.some((e) => e.includes('401') || e.includes('Unauthorized')),
+      error: providerErrors.join(' || ').slice(0, 450),
+      message:
+        'Poster image generation failed across configured providers. Update META_AI_API_KEY (for Meta Muse Image 2.0/1.0) OR enable billing on Google AI Studio for GEMINI_API_KEY to unlock live watermark-free poster generation.',
       artDirectedPrompt: prompt,
       suggestedCaption: instagramCaption || null,
       aspectRatio: safeRatio,
