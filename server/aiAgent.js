@@ -1366,19 +1366,23 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
   };
 }
 
-async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
-  const model = config.geminiAgentModel || 'gemini-2.5-flash';
-  const key = encodeURIComponent(config.geminiApiKey);
+const geminiModelCooldownUntil = new Map();
+const GEMINI_COOLDOWN_MS = 10 * 60 * 1000; // 10 min cooldown on 429/503/404
 
-  const endpoints = config.geminiApiKey.startsWith('AQ.')
-    ? [
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-      ]
-    : [
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-        `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
-      ];
+async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
+  const key = encodeURIComponent(config.geminiApiKey);
+  const cascade = Array.from(
+    new Set([
+      config.geminiAgentModel || 'gemini-helium',
+      ...(Array.isArray(config.geminiAgentFallbackModels)
+        ? config.geminiAgentFallbackModels
+        : ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite']),
+    ])
+  ).filter(Boolean);
+
+  const now = Date.now();
+  const activeModels = cascade.filter((m) => (geminiModelCooldownUntil.get(m) || 0) <= now);
+  const modelsToTry = activeModels.length > 0 ? activeModels : cascade;
 
   const payload = {
     systemInstruction: { parts: [{ text: systemPromptText }] },
@@ -1388,15 +1392,42 @@ async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
   };
 
   let lastError = 'Gemini request failed';
-  for (const url of endpoints) {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) return res.json();
-    const txt = await res.text();
-    lastError = `Gemini API (${res.status}): ${txt.slice(0, 260)}`;
+  for (const model of modelsToTry) {
+    const endpoints = config.geminiApiKey.startsWith('AQ.')
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+        ];
+
+    for (const url of endpoints) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        if (res.ok) return res.json();
+        const txt = await res.text();
+        lastError = `Gemini API [${model}] (${res.status}): ${txt.slice(0, 220)}`;
+        if (res.status === 429 || res.status === 503 || res.status === 404) {
+          geminiModelCooldownUntil.set(model, Date.now() + GEMINI_COOLDOWN_MS);
+          break; // try next model in cascade immediately
+        }
+      } catch (err) {
+        lastError = `Gemini API [${model}] timeout/error: ${err.message}`;
+        geminiModelCooldownUntil.set(model, Date.now() + GEMINI_COOLDOWN_MS);
+        break;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
   }
   throw new Error(lastError);
 }
