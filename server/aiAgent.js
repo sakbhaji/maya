@@ -17,6 +17,7 @@ import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
 import { initiateOutboundPlivoCall } from './services/plivoCallService.js';
 import { searchCheapestFlights } from './services/flightSearch.js';
+import { createWhatsAppTemplate, listWhatsAppTemplates, sendWhatsAppTemplate } from './routes/whatsapp.js';
 import {
   appendVerifiedActionReceipt,
   verifyAndSanitizeMayaReply,
@@ -63,6 +64,11 @@ You HAVE direct live backend tools for:
 5. **Universal File Attachments in Chat**:
    - Users can attach Images (JPG/PNG/WEBP), Documents (PDF/DOC/DOCX/TXT), and Spreadsheets (CSV/XLSX/XLS).
    - Review attached images/files directly; if a poster image is attached for an ad campaign, \`create_ai_campaign_draft\` automatically uses it.
+6. **Autonomous WhatsApp Template Management (LIVE Meta WABA API)**:
+   - You HAVE direct live access to Meta WhatsApp Business Account (WABA) templates via \`list_whatsapp_templates\`, \`create_whatsapp_template\`, and \`send_whatsapp_template\`.
+   - NEVER tell Pankaj Ji or Avadh Ji to manually copy-paste templates into Meta Business Manager!
+   - Whenever an owner asks you to check templates, create/submit new automation templates (e.g. passport request, flight quote follow-up, visa reminder, invoice reminder), or approve a set of template drafts, IMMEDIATELY call \`create_whatsapp_template\` for each template with clean lowercase_snake_case names, category "UTILITY", language "en_US", and realistic example_values for every {{1}}, {{2}} placeholder — then report the real Meta Template ID and live status (PENDING / APPROVED).
+   - When you need to message a client outside the 24-hour window, first call \`list_whatsapp_templates\` to check which templates are APPROVED, and use \`send_whatsapp_template\` if an approved template fits (or proactively propose & submit a new UTILITY template via \`create_whatsapp_template\` when authorized by an owner).
 
 ## 3. Calm Gmail Display Rule (MANDATORY)
 - NEVER clutter the reply with promotional, spam, or unimportant emails.
@@ -545,6 +551,66 @@ const SUPABASE_TOOLS = [
           phone: { type: 'string', description: 'Verified real customer phone number with country code' },
           route: { type: 'string', description: 'Route or destination e.g. YVR -> DEL' },
           service_interest: { type: 'string', description: 'Flight, Visa, Hotel, or Holiday Package' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_whatsapp_templates',
+      description:
+        'List all existing Meta WhatsApp Business Account (WABA) message templates and their live approval statuses (APPROVED, PENDING, REJECTED). Always check this before creating duplicates or sending templates.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Max templates to fetch (default 50)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_whatsapp_template',
+      description:
+        'Directly submit a new WhatsApp message template to Meta WABA API for approval. Use whenever an owner asks MAYA to create/submit templates for automations (passport request, flight follow-up, visa reminder, invoice reminder, etc.). Provide clean lowercase_snake_case name, UTILITY category, body_text with {{1}}/{{2}} placeholders, and matching example_values.',
+      parameters: {
+        type: 'object',
+        required: ['name', 'body_text'],
+        properties: {
+          name: { type: 'string', description: 'Unique lowercase_snake_case template name e.g. passport_document_request' },
+          category: { type: 'string', enum: ['UTILITY', 'MARKETING', 'AUTHENTICATION'], description: 'Default UTILITY for fastest Meta approval' },
+          language: { type: 'string', description: 'Language code, default en_US' },
+          body_text: { type: 'string', description: 'Full template body text using {{1}}, {{2}} variables where needed' },
+          example_values: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Realistic sample values for each {{1}}, {{2}} placeholder in order (required by Meta)',
+          },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'send_whatsapp_template',
+      description:
+        'Send ANY APPROVED Meta WhatsApp template by name to a verified client phone number (works outside the 24-hour customer service window). Always verify the phone via search_leads and template status via list_whatsapp_templates first.',
+      parameters: {
+        type: 'object',
+        required: ['to_phone', 'template_name'],
+        properties: {
+          to_phone: { type: 'string', description: 'Verified recipient WhatsApp number with country code' },
+          template_name: { type: 'string', description: 'Exact APPROVED template name in Meta WABA' },
+          params: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Ordered values for {{1}}, {{2}}, ... placeholders in the template body',
+          },
+          language: { type: 'string', description: 'Template language code e.g. en_US or en' },
+          client_name: { type: 'string' },
         },
       },
     },
@@ -1060,6 +1126,65 @@ async function executeTool(name, args = {}, context = {}) {
           summary: res.sent
             ? `Sent WhatsApp greeting to ${args.client_name} (${args.phone})`
             : `Client WhatsApp status: ${res.status}${res.reason ? ` (${res.reason})` : ''}`,
+        },
+      };
+    }
+    case 'list_whatsapp_templates': {
+      const res = await listWhatsAppTemplates(args.limit || 50);
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'read',
+          summary: `Checked ${res.templates.length} Meta WhatsApp template(s)`,
+        },
+      };
+    }
+    case 'create_whatsapp_template': {
+      const res = await createWhatsAppTemplate({
+        name: args.name,
+        category: args.category || 'UTILITY',
+        language: args.language || 'en_US',
+        bodyText: args.body_text,
+        exampleValues: args.example_values || [],
+      });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: `Submitted WhatsApp template "${res.name}" to Meta (${res.status})`,
+        },
+      };
+    }
+    case 'send_whatsapp_template': {
+      const sent = await sendWhatsAppTemplate(
+        args.to_phone,
+        args.template_name,
+        args.params || [],
+        args.language || 'en_US'
+      );
+      if (supabase) {
+        try {
+          await supabase.from('whatsapp_messages').insert({
+            wa_message_id: sent?.messages?.[0]?.id || null,
+            phone_number: args.to_phone,
+            client_name: args.client_name || null,
+            direction: 'Outbound',
+            message_text: `[Template: ${args.template_name}] ${(args.params || []).join(' | ')}`,
+            replied_by_maya: true,
+            delivery_status: 'Sent',
+          });
+        } catch {
+          // non-blocking
+        }
+      }
+      return {
+        data: { ok: true, sent: true, toPhone: args.to_phone, templateName: args.template_name, result: sent },
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: `Sent WhatsApp template "${args.template_name}" to ${args.to_phone}`,
         },
       };
     }

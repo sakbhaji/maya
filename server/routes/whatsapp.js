@@ -654,22 +654,123 @@ export async function sendWhatsAppTemplate(
   return data;
 }
 
+function getWabaManagementToken() {
+  return config.metaSystemUserToken || config.whatsappToken || '';
+}
+
+// Exported helper: list all WhatsApp templates & live approval statuses on the WABA
+export async function listWhatsAppTemplates(limit = 50) {
+  const token = getWabaManagementToken();
+  if (!token || !config.whatsappWabaId) {
+    throw new Error('META_SYSTEM_USER_TOKEN (or WHATSAPP_TOKEN) and WHATSAPP_WABA_ID are required.');
+  }
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappWabaId)}/message_templates?fields=id,name,status,category,language,components&limit=${Math.min(100, Math.max(1, Number(limit) || 50))}`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error?.message || `Meta template list error (${resp.status})`);
+  }
+  return {
+    ok: true,
+    wabaId: config.whatsappWabaId,
+    templates: (data.data || []).map((t) => ({
+      id: t.id,
+      name: t.name,
+      status: t.status,
+      category: t.category,
+      language: t.language,
+      body: (t.components || []).find((c) => c.type === 'BODY')?.text || '',
+    })),
+  };
+}
+
+// Exported helper: directly submit a new WhatsApp template to Meta WABA API for approval
+export async function createWhatsAppTemplate({
+  name,
+  category = 'UTILITY',
+  language = 'en_US',
+  bodyText,
+  exampleValues = [],
+} = {}) {
+  const token = getWabaManagementToken();
+  if (!token || !config.whatsappWabaId) {
+    throw new Error('META_SYSTEM_USER_TOKEN (or WHATSAPP_TOKEN) and WHATSAPP_WABA_ID are required.');
+  }
+
+  const cleanName = String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 512);
+
+  const cleanBody = String(bodyText || '').trim();
+  if (!cleanName || !cleanBody) {
+    throw new Error('name and bodyText are required.');
+  }
+
+  // Count {{1}}, {{2}}, ... placeholders and ensure exampleValues matches Meta's requirement
+  const placeholderMatches = [...cleanBody.matchAll(/\{\{(\d+)\}\}/g)].map((m) => Number(m[1]));
+  const maxVar = placeholderMatches.length > 0 ? Math.max(...placeholderMatches) : 0;
+  const resolvedExamples = [];
+  if (maxVar > 0) {
+    for (let i = 0; i < maxVar; i++) {
+      const provided = Array.isArray(exampleValues) ? String(exampleValues[i] ?? '').trim() : '';
+      resolvedExamples.push(provided || `Sample${i + 1}`);
+    }
+  }
+
+  const bodyComponent = {
+    type: 'BODY',
+    text: cleanBody,
+  };
+  if (resolvedExamples.length > 0) {
+    bodyComponent.example = { body_text: [resolvedExamples] };
+  }
+
+  const safeCategory = ['UTILITY', 'MARKETING', 'AUTHENTICATION'].includes(String(category || '').toUpperCase())
+    ? String(category).toUpperCase()
+    : 'UTILITY';
+
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappWabaId)}/message_templates`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: cleanName,
+      category: safeCategory,
+      language: String(language || 'en_US').trim(),
+      components: [bodyComponent],
+    }),
+  });
+
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data?.error?.error_user_msg || data?.error?.message || `Meta template create error (${resp.status})`);
+  }
+  return {
+    ok: true,
+    id: data.id,
+    name: cleanName,
+    status: data.status || 'PENDING',
+    category: data.category || safeCategory,
+    language: String(language || 'en_US').trim(),
+  };
+}
+
 // GET /api/whatsapp/templates — List all WhatsApp templates & approval statuses on the WABA
 router.get('/templates', async (_req, res) => {
   try {
-    if (!config.whatsappToken || !config.whatsappWabaId) {
-      return res.status(400).json({ error: 'WHATSAPP_TOKEN and WHATSAPP_WABA_ID are required.' });
-    }
-    const version = config.metaGraphApiVersion || 'v27.0';
-    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappWabaId)}/message_templates?fields=id,name,status,category,language,components&limit=50`;
-    const resp = await fetch(url, {
-      headers: { Authorization: `Bearer ${config.whatsappToken}` },
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || `Meta template list error (${resp.status})`);
-    }
-    return res.json({ ok: true, wabaId: config.whatsappWabaId, templates: data.data || [] });
+    const result = await listWhatsAppTemplates(50);
+    return res.json(result);
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
@@ -678,65 +779,8 @@ router.get('/templates', async (_req, res) => {
 // POST /api/whatsapp/templates — Submit a new WhatsApp template to Meta for approval
 router.post('/templates', async (req, res) => {
   try {
-    if (!config.whatsappToken || !config.whatsappWabaId) {
-      return res.status(400).json({ error: 'WHATSAPP_TOKEN and WHATSAPP_WABA_ID are required.' });
-    }
-    const {
-      name,
-      category = 'UTILITY',
-      language = 'en_US',
-      bodyText,
-      exampleValues = [],
-    } = req.body || {};
-
-    const cleanName = String(name || '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_]/g, '_')
-      .replace(/_+/g, '_')
-      .replace(/^_|_$/g, '');
-
-    if (!cleanName || !bodyText) {
-      return res.status(400).json({ error: 'name and bodyText are required.' });
-    }
-
-    const bodyComponent = {
-      type: 'BODY',
-      text: String(bodyText).trim(),
-    };
-    if (Array.isArray(exampleValues) && exampleValues.length > 0) {
-      bodyComponent.example = {
-        body_text: [exampleValues.map((v) => String(v ?? '').trim() || 'sample')],
-      };
-    }
-
-    const version = config.metaGraphApiVersion || 'v27.0';
-    const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappWabaId)}/message_templates`;
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${config.whatsappToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        name: cleanName,
-        category: String(category || 'UTILITY').toUpperCase(),
-        language: String(language || 'en_US').trim(),
-        components: [bodyComponent],
-      }),
-    });
-
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || `Meta template create error (${resp.status})`);
-    }
-    return res.status(201).json({
-      ok: true,
-      id: data.id,
-      name: cleanName,
-      status: data.status || 'PENDING',
-      category: data.category || String(category).toUpperCase(),
-    });
+    const result = await createWhatsAppTemplate(req.body || {});
+    return res.status(201).json(result);
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
