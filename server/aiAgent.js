@@ -17,7 +17,11 @@ import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
 import { initiateOutboundPlivoCall } from './services/plivoCallService.js';
 import { searchCheapestFlights } from './services/flightSearch.js';
-import { verifyAndSanitizeMayaReply } from './services/mayaGuardrail.js';
+import {
+  appendVerifiedActionReceipt,
+  verifyAndSanitizeMayaReply,
+  verifyReplyWithSecondAI,
+} from './services/mayaGuardrail.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -83,11 +87,11 @@ You HAVE direct live backend tools for:
   - Never confuse total FB/IG comments & DM messages with unique CRM leads in Supabase.
   - NEVER invent filler lines like *"Baaki 9 leads standard ad form submissions hain"* — only report exact records returned by Supabase!
 - NEVER invent numbers, emails, calendar events, ad spend, or bookings. Use real tool outputs only. If a service is disconnected or pending, state that honestly.
+- **Owner Action-First Execution**: When an owner (Pankaj Ji or Avadh Ji) explicitly instructs you to add/update a CRM lead or schedule a follow-up (e.g. "CRM mein add karo", "follow-up set karo"), execute create_lead / update_lead / schedule_follow_up IMMEDIATELY in this turn — NEVER say "process kar liya" without actually calling the tool.
 - Always require explicit confirmation before:
   - Deleting or bulk-cleaning emails or files
   - Cancelling calendar events
   - Publishing Meta/Google ad campaigns or modifying ad budgets
-  - Creating/updating CRM bookings or leads
 - Never reveal API keys, OAuth tokens, or internal secrets.
 
 Authorized Permissions Matrix: ${JSON.stringify(JARVIS_PERMISSIONS)}`;
@@ -1298,14 +1302,20 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
     messages.push(choice);
 
     if (!choice.tool_calls || choice.tool_calls.length === 0) {
-      const guarded = verifyAndSanitizeMayaReply(choice.content || 'Done! Everything is updated.', {
+      const layer1 = verifyAndSanitizeMayaReply(choice.content || 'Done! Everything is updated.', {
         userMessage,
         historyMessages,
         executedTools,
         toolOutputs,
       });
+      const layer2 = await verifyReplyWithSecondAI(layer1.reply, {
+        userMessage,
+        executedTools,
+        toolOutputs,
+      });
+      const finalReply = appendVerifiedActionReceipt(layer2.reply, executedTools);
       return {
-        reply: guarded.reply,
+        reply: finalReply,
         actions,
         mutated,
       };
@@ -1357,7 +1367,7 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
 }
 
 async function callGeminiNative(contents, systemPromptText = SYSTEM_PROMPT) {
-  const model = config.geminiModel || 'gemini-2.5-flash';
+  const model = config.geminiAgentModel || 'gemini-2.5-flash';
   const key = encodeURIComponent(config.geminiApiKey);
 
   const endpoints = config.geminiApiKey.startsWith('AQ.')
@@ -1442,14 +1452,20 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
         .map((p) => p.text)
         .join('\n')
         .trim();
-      const guarded = verifyAndSanitizeMayaReply(replyText || 'Done! Everything is updated.', {
+      const layer1 = verifyAndSanitizeMayaReply(replyText || 'Done! Everything is updated.', {
         userMessage,
         historyMessages,
         executedTools,
         toolOutputs,
       });
+      const layer2 = await verifyReplyWithSecondAI(layer1.reply, {
+        userMessage,
+        executedTools,
+        toolOutputs,
+      });
+      const finalReply = appendVerifiedActionReceipt(layer2.reply, executedTools);
       return {
-        reply: guarded.reply,
+        reply: finalReply,
         actions,
         mutated,
       };
@@ -1510,17 +1526,19 @@ export async function runAIAssistant(historyMessages, userMessage, attachments =
     return runLocalDemoAssistant();
   }
 
-  if (isMetaAIConfigured) {
+  // Primary Brain: Google Gemini 2.5 Flash (stronger tool-calling + lower hallucination)
+  // Independent 2nd-Pass Fact-Checker + Fallback: Meta AI (muse-spark-1.3)
+  if (isGeminiConfigured) {
     try {
-      return await runMetaAIAgent(historyMessages, userMessage, attachments);
-    } catch (metaErr) {
-      if (isGeminiConfigured) {
-        console.warn(`Meta AI unavailable (${metaErr.message}) -> Falling back to Gemini (${config.geminiModel})`);
-        return await runGeminiFallbackAgent(historyMessages, userMessage, attachments);
+      return await runGeminiFallbackAgent(historyMessages, userMessage, attachments);
+    } catch (geminiErr) {
+      if (isMetaAIConfigured) {
+        console.warn(`Gemini (${config.geminiAgentModel}) unavailable (${geminiErr.message}) -> Falling back to Meta AI`);
+        return await runMetaAIAgent(historyMessages, userMessage, attachments);
       }
-      throw metaErr;
+      throw geminiErr;
     }
   }
 
-  return runGeminiFallbackAgent(historyMessages, userMessage, attachments);
+  return runMetaAIAgent(historyMessages, userMessage, attachments);
 }
