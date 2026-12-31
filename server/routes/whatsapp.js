@@ -126,6 +126,109 @@ async function transcribeWhatsAppAudio(mediaId) {
   return '';
 }
 
+const SUPPORTED_VISION_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+]);
+const MAX_WA_MEDIA_BYTES = 12 * 1024 * 1024; // 12 MB serverless safety cap
+
+/**
+ * Download a WhatsApp image or PDF document via Meta Graph API and read it with Gemini Vision.
+ * Strictly extracts ONLY clearly visible facts (never guesses or invents missing info).
+ */
+async function analyzeWhatsAppMedia(mediaId, { mediaType = 'image', caption = '', filename = '' } = {}) {
+  if (!mediaId || !isWhatsAppConfigured || !isGeminiConfigured) return '';
+  try {
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const metaRes = await fetch(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(mediaId)}`,
+      { headers: { Authorization: `Bearer ${config.whatsappToken}` } }
+    );
+    const metaJson = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !metaJson?.url) return '';
+
+    const declaredSize = Number(metaJson.file_size || 0);
+    if (declaredSize > MAX_WA_MEDIA_BYTES) {
+      return `File too large (${Math.round(declaredSize / (1024 * 1024))} MB) to auto-read.`;
+    }
+
+    const rawMime = String(metaJson.mime_type || (mediaType === 'document' ? 'application/pdf' : 'image/jpeg'))
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (!SUPPORTED_VISION_MIMES.has(rawMime)) {
+      return filename ? `Received unsupported file format (${filename}, ${rawMime}).` : `Received unsupported file (${rawMime}).`;
+    }
+
+    const fileRes = await fetch(metaJson.url, {
+      headers: { Authorization: `Bearer ${config.whatsappToken}` },
+    });
+    if (!fileRes.ok) return '';
+    const arrBuf = await fileRes.arrayBuffer();
+    if (arrBuf.byteLength > MAX_WA_MEDIA_BYTES) {
+      return 'File exceeds 12 MB limit for automatic reading.';
+    }
+    const base64 = Buffer.from(arrBuf).toString('base64');
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+
+    const model = config.geminiModel || 'gemini-3.5-flash-lite';
+    const key = encodeURIComponent(config.geminiApiKey);
+    const endpoints = config.geminiApiKey.startsWith('AQ.')
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+        ];
+
+    const promptText = [
+      `Analyze this WhatsApp ${mediaType === 'document' ? 'PDF document' : 'image'} sent to Guruji Travel (Canada).`,
+      caption ? `Sender caption: "${caption}"` : '',
+      filename ? `Filename: ${filename}` : '',
+      'Extract ONLY clearly visible facts: document type (passport, flight ticket/itinerary screenshot, visa letter, payment receipt, ad poster, or general photo), passenger names, route/airports, dates, airline/flight numbers, visible fares/amounts, or key message text.',
+      'STRICT RULE: Do NOT guess, hallucinate, or invent any number, PNR, date, or detail that is not clearly visible. Reply in 2-5 concise bullet lines.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: promptText }, { inlineData: { mimeType, data: base64 } }],
+        },
+      ],
+      generationConfig: { temperature: 0, maxOutputTokens: 320 },
+    };
+
+    for (const url of endpoints) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const summary = (data.candidates?.[0]?.content?.parts || [])
+          .filter((p) => p.text)
+          .map((p) => p.text)
+          .join(' ')
+          .trim();
+        if (summary) return summary;
+      }
+    }
+  } catch (err) {
+    console.warn(`[WhatsApp ${mediaType} analysis failed]`, err.message);
+  }
+  return '';
+}
+
 async function loadWhatsAppHistory(phoneDigits, limit = 10) {
   if (!supabase || !phoneDigits) return [];
   try {
@@ -174,13 +277,34 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
       const contacts = Array.isArray(value.contacts) ? value.contacts : [];
 
       for (const msg of messages) {
-        if (!msg || (msg.type !== 'text' && msg.type !== 'audio')) continue;
+        if (!msg || !['text', 'audio', 'image', 'document'].includes(msg.type)) continue;
         const msgId = String(msg.id || '').trim();
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
         let textBody = msg.type === 'text' ? String(msg.text?.body || '').trim() : '';
         if (msg.type === 'audio' && msg.audio?.id) {
           const transcript = await transcribeWhatsAppAudio(msg.audio.id);
           textBody = transcript ? `[Voice Note] ${transcript}` : '';
+        } else if (msg.type === 'image' && msg.image?.id) {
+          const caption = String(msg.image?.caption || '').trim();
+          const analysis = await analyzeWhatsAppMedia(msg.image.id, { mediaType: 'image', caption });
+          if (analysis) {
+            textBody = `[Image${caption ? ` | Caption: ${caption}` : ''}] ${analysis}`;
+          } else if (caption) {
+            textBody = `[Image | Caption: ${caption}]`;
+          } else {
+            textBody = '[Image received on WhatsApp — image could not be auto-read]';
+          }
+        } else if (msg.type === 'document' && msg.document?.id) {
+          const caption = String(msg.document?.caption || '').trim();
+          const filename = String(msg.document?.filename || 'document').trim();
+          const analysis = await analyzeWhatsAppMedia(msg.document.id, { mediaType: 'document', caption, filename });
+          if (analysis) {
+            textBody = `[Document: ${filename}${caption ? ` | Caption: ${caption}` : ''}] ${analysis}`;
+          } else if (caption) {
+            textBody = `[Document: ${filename} | Caption: ${caption}]`;
+          } else {
+            textBody = `[Document received: ${filename}]`;
+          }
         }
         if (!fromPhone || !textBody) continue;
 
