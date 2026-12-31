@@ -305,14 +305,16 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             if (leadId) {
               try {
                 const nextFollowUp = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+                const draftMsg = `Follow up with ${clientName} regarding ${details.route || details.serviceInterest || 'travel enquiry'}.`;
                 await supabase.from('follow_ups').insert({
                   lead_id: leadId,
                   client_name: clientName,
                   phone: `+${fromPhone}`,
                   channel: 'WhatsApp',
-                  due_date: nextFollowUp,
+                  due_date: nextFollowUp.slice(0, 10),
+                  next_action: draftMsg.slice(0, 240),
                   scheduled_for: nextFollowUp,
-                  message_draft: `Follow up with ${clientName} regarding ${details.route || details.serviceInterest || 'travel enquiry'}.`,
+                  message_draft: draftMsg,
                   status: 'Pending',
                 });
               } catch {

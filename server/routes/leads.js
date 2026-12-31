@@ -217,14 +217,16 @@ router.post('/website', async (req, res) => {
 
       if (supabase && lead?.id) {
         const nextFollowUp = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+        const draftMsg = `Namaste ${lead.client_name} ji! Thank you for contacting Guruji Travel${route ? ` regarding ${route}` : ''}. Could you share your preferred travel dates so we can send the best options?`;
         await supabase.from('follow_ups').insert({
           lead_id: lead.id,
           client_name: lead.client_name,
           phone: lead.phone,
           channel: phone ? 'WhatsApp' : 'Email',
-          due_date: nextFollowUp,
+          due_date: nextFollowUp.slice(0, 10),
+          next_action: draftMsg.slice(0, 240),
           scheduled_for: nextFollowUp,
-          message_draft: `Namaste ${lead.client_name} ji! Thank you for contacting Guruji Travel${route ? ` regarding ${route}` : ''}. Could you share your preferred travel dates so we can send the best options?`,
+          message_draft: draftMsg,
           status: 'Pending',
         });
       }
@@ -471,6 +473,7 @@ router.post('/:id/journey-note', async (req, res) => {
     let createdFollowUp = null;
     if (followUpFor && supabase) {
       const scheduledIso = new Date(followUpFor).toISOString();
+      const draftMsg = String(note).trim() || `Follow-up with ${updated.client_name}`;
       const { data: fu } = await supabase
         .from('follow_ups')
         .insert({
@@ -478,9 +481,10 @@ router.post('/:id/journey-note', async (req, res) => {
           client_name: updated.client_name,
           phone: updated.phone,
           channel: followUpChannel,
-          due_date: scheduledIso,
+          due_date: scheduledIso.slice(0, 10),
+          next_action: draftMsg.slice(0, 240),
           scheduled_for: scheduledIso,
-          message_draft: String(note).trim() || `Follow-up with ${updated.client_name}`,
+          message_draft: draftMsg,
           status: 'Pending',
         })
         .select()

@@ -862,13 +862,15 @@ export async function captureSocialEnquiryLead({
           Date.now() + (effectivePhone ? 2 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000)
         ).toISOString();
 
+        const draftMsg = `${helloText}${waLinkNote}`;
         const { error: fuErr } = await supabase.from('follow_ups').insert({
           client_name: displayName,
           phone: effectivePhone || null,
           channel: effectivePhone ? 'WhatsApp' : 'Call',
-          due_date: scheduledFor,
+          due_date: scheduledFor.slice(0, 10),
+          next_action: helloText.slice(0, 240),
           scheduled_for: scheduledFor,
-          message_draft: `${helloText}${waLinkNote}`,
+          message_draft: draftMsg,
           lead_id: lead.id,
           status: 'Pending',
         });
