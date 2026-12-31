@@ -9,6 +9,7 @@ import { LeadsView } from './components/LeadsView';
 import { FollowUpsView } from './components/FollowUpsView';
 import { TechnicalView } from './components/TechnicalView';
 import { SainikCallerView } from './components/SainikCallerView';
+import { AgentHubView } from './components/AgentHubView';
 
 export default function App() {
   if (typeof window !== 'undefined' && window.location.pathname.startsWith('/sainik-caller')) {
@@ -102,6 +103,9 @@ export default function App() {
             {activeTab === 'followups' && <FollowUpsView onAskAI={handleAskAI} />}
             {activeTab === 'bookings' && (
               <BookingsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
+            )}
+            {activeTab === 'agent-hub' && (
+              <AgentHubView onDataMutated={fetchAll} />
             )}
             {activeTab === 'technical' && (
               <TechnicalView

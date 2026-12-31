@@ -167,4 +167,58 @@ export const api = {
     }
     return res.blob();
   },
+
+  // Secure AI Agent Integration (JARVIS / Remote MCP)
+  jarvisOverview: () => request('/api/jarvis/overview'),
+  jarvisListMemory: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/jarvis/memory${qs ? `?${qs}` : ''}`);
+  },
+  jarvisCreateMemory: (body) =>
+    request('/api/jarvis/memory', { method: 'POST', body: JSON.stringify(body) }),
+  jarvisUpdateMemory: (id, body) =>
+    request(`/api/jarvis/memory/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  jarvisDeleteMemory: (id) =>
+    request(`/api/jarvis/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  jarvisListJobs: () => request('/api/jarvis/jobs'),
+  jarvisCreateJob: (body) =>
+    request('/api/jarvis/jobs', { method: 'POST', body: JSON.stringify(body) }),
+  jarvisUpdateJob: (id, body) =>
+    request(`/api/jarvis/jobs/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  jarvisRunJobNow: (id) =>
+    request(`/api/jarvis/jobs/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+
+  jarvisListCreatives: (type = 'all') =>
+    request(`/api/jarvis/creatives${type ? `?type=${encodeURIComponent(type)}` : ''}`),
+  jarvisGenerateCreative: (body) =>
+    request('/api/jarvis/creatives/generate', { method: 'POST', body: JSON.stringify(body) }),
+
+  jarvisListApprovals: (status = 'all') =>
+    request(`/api/jarvis/approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  jarvisResolveApproval: (id, body) =>
+    request(`/api/jarvis/approvals/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  jarvisListAuditLogs: (limit = 80) => request(`/api/jarvis/audit?limit=${limit}`),
+
+  jarvisListAgents: () => request('/api/jarvis/agents'),
+  jarvisCreateAgent: (body) =>
+    request('/api/jarvis/agents', { method: 'POST', body: JSON.stringify(body) }),
+  jarvisUpdateAgent: (id, body) =>
+    request(`/api/jarvis/agents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  jarvisRunOpenAiRuntime: (body) =>
+    request('/api/jarvis/runtime/run', { method: 'POST', body: JSON.stringify(body) }),
 };

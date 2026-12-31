@@ -712,6 +712,7 @@ export const db = {
         .select('*')
         .neq('title', '__MAYA_LIVING_MEMORY__')
         .neq('title', '__MAYA_POSTER_STORE__')
+        .neq('title', '__JARVIS_AGENT_STORE__')
         .order('updated_at', { ascending: false })
         .limit(40);
       if (error) throw new Error(error.message);
@@ -818,7 +819,7 @@ export const db = {
     const q = String(query || '').trim();
     if (supabase) {
       const [{ data: sessions }, msgRes] = await Promise.all([
-        supabase.from('chat_sessions').select('id, title, updated_at').neq('title', '__MAYA_LIVING_MEMORY__').neq('title', '__MAYA_POSTER_STORE__').order('updated_at', { ascending: false }).limit(60),
+        supabase.from('chat_sessions').select('id, title, updated_at').neq('title', '__MAYA_LIVING_MEMORY__').neq('title', '__MAYA_POSTER_STORE__').neq('title', '__JARVIS_AGENT_STORE__').order('updated_at', { ascending: false }).limit(60),
         q
           ? supabase
               .from('chat_messages')

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Bot,
   CalendarClock,
   Inbox,
   LayoutGrid,
@@ -21,6 +22,7 @@ const PRIMARY_NAV = [
   { id: 'leads', label: 'CRM', icon: Users },
   { id: 'followups', label: 'Follow-ups', icon: CalendarClock },
   { id: 'bookings', label: 'Bookings', icon: Plane },
+  { id: 'agent-hub', label: 'Agent Hub', icon: Bot },
 ];
 
 export function Sidebar({

@@ -34,6 +34,11 @@ import manychatRoutes from './routes/manychat.js';
 import mayaBrainRoutes from './routes/mayaBrain.js';
 import inboxRoutes from './routes/inbox.js';
 import postersRoutes from './routes/posters.js';
+import mcpRoutes, {
+  buildOAuthProtectedResourceMetadata,
+  buildOAuthServerMetadata,
+} from './routes/mcp.js';
+import jarvisIntegrationRoutes from './routes/jarvisIntegration.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +55,14 @@ app.use(
     },
   })
 );
+
+// OAuth 2.0 Discovery Metadata for Remote MCP (RFC 9728 & RFC 8414)
+app.get('/.well-known/oauth-protected-resource', (req, res) => {
+  res.json(buildOAuthProtectedResourceMetadata(req));
+});
+app.get('/.well-known/oauth-authorization-server', (req, res) => {
+  res.json(buildOAuthServerMetadata(req));
+});
 
 // API Routes
 app.use('/api/dashboard', dashboardRoutes);
@@ -71,6 +84,8 @@ app.use('/api/google', googleWorkspaceRoutes);
 app.use('/api/invoices', invoicesRoutes);
 app.use('/api/skills', skillsRoutes);
 app.use('/api/posters', postersRoutes);
+app.use('/api/mcp', mcpRoutes);
+app.use('/api/jarvis', jarvisIntegrationRoutes);
 
 // Public legal pages (no authentication required, works in both Vercel and standalone Node)
 const legalPages = {
