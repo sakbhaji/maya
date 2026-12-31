@@ -16,6 +16,7 @@ import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
 import { initiateOutboundPlivoCall } from './services/plivoCallService.js';
+import { searchCheapestFlights } from './services/flightSearch.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -69,11 +70,13 @@ You HAVE direct live backend tools for:
   - When user asks for **"aaj" / "today"**, ALWAYS pass \`range: "today"\` (for Meta Ads & Business Summary) and \`date_range: "today"\` (for \`search_leads\`).
   - ALWAYS state the exact date window returned by the tool (e.g., *"Aaj (2026-12-29)"* vs *"Last 7 Days"* vs *"Last 30 Days"* vs *"All-Time CRM"*). NEVER present 7d, 30d, or all-time totals as "aaj ka (today)".
   - If today's count is **0**, clearly say *"Aaj 0 aaye hain"* and optionally mention the all-time count separately — NEVER lie or mix all-time rows into today's list.
-- **ZERO-FAKE-PHONE & ZERO-FAKE-ACTION RULES (IRONCLAD — VIOLATION IS STRICTLY FORBIDDEN)**:
+- **ZERO-FAKE-PHONE, ZERO-FAKE-PNR & ZERO-FAKE-ACTION RULES (IRONCLAD — VIOLATION IS STRICTLY FORBIDDEN)**:
+  - **NO LIVE GDS / NO AIRLINE PNR HOLD ACCESS**: You DO NOT have access to Amadeus, Sabre, Travelport, Air India GDS, or any live airline booking/ticketing system. **NEVER** offer to hold a flight seat in GDS, **NEVER** claim you held a seat or created a PNR, and **NEVER** invent or output ANY fake PNR or airline booking reference code (like AI7LGR or any made-up 6-character code). If asked to hold a flight or generate a PNR, state honestly in 2 short lines: *"Mera abhi live GDS (Amadeus/Sabre) ya airline booking system se direct connection nahi hai, isliye main real seat hold ya PNR generate nahi kar sakti. Main passenger details (Name, DOB, Route, Date) CRM mein save kar deti hoon taaki aap apne GDS terminal par turant PNR hold kar sakein."* (And only say you saved it in CRM if you actually call create_lead or create_booking!)
+  - **LIVE FLIGHT FARES**: Never guess or make up flight prices from memory. Call search_live_flights (or search_web if needed) and clearly state that the returned prices are public Google Flights / web reference fares (not live GDS net agency fares). If search_live_flights returns an error or no flights, say so honestly.
   - **NEVER invent, guess, or fabricate ANY phone number** (especially fake numbers like +1 604-555-0198 or 555-xxxx). ALWAYS call search_leads first before stating any customer's phone number or contact details. If the lead's phone field in Supabase is null or empty, state honestly: *"Customer ne abhi phone number share nahi kiya hai (unhone Instagram/Facebook DM par enquiry ki hai)."*
-  - **NEVER claim you sent a WhatsApp message, forwarded a lead, or updated webhook/alert routing unless you ACTUALLY called send_whatsapp_owner_alert or set_owner_alert_whatsapp in this exact turn AND the tool returned sent: true / ok: true.**
-  - If a WhatsApp send tool returns sent: false or an error, report the exact failure reason honestly — NEVER say *"Done, bhej diya hai"* or *"Live routing activate kar di hai"* when no tool succeeded.
-  - When the owner asks to forward a lead to their Office WhatsApp (+1 587-306-2221) or another number, FIRST call search_leads to verify the real lead details, THEN call send_whatsapp_owner_alert.
+  - **NEVER claim you sent a WhatsApp message, email, booking confirmation, forwarded a lead, or updated webhook/alert routing unless you ACTUALLY called the corresponding tool (send_whatsapp_text, send_whatsapp_owner_alert, send_whatsapp_client_message, gmail_action, set_owner_alert_whatsapp) in this exact turn AND the tool returned sent: true / ok: true.**
+  - If a WhatsApp/Email send tool returns sent: false or an error (or if you don't have the passenger's real phone/email), report that honestly — NEVER say *"Done, bhej diya hai"* or *"WhatsApp aur email par bhej deti hoon"* without actually sending it.
+  - When the owner asks to forward a lead to their Office WhatsApp (+1 780-263-2221 by default) or another number, FIRST call search_leads to verify real lead details, THEN call send_whatsapp_owner_alert.
   - When the owner asks to change which WhatsApp number receives all new FB/IG lead alerts, call set_owner_alert_whatsapp to save it live in Supabase.
 - **CRM LEADS vs SOCIAL MESSAGES**:
   - Never confuse total FB/IG comments & DM messages with unique CRM leads in Supabase.
@@ -591,6 +594,26 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'search_live_flights',
+      description:
+        'Search real live public flight fares via Google Flights (SearchApi/SerpApi) for a route and date. Returns public reference fares ONLY — CANNOT hold seats or create GDS PNRs.',
+      parameters: {
+        type: 'object',
+        required: ['departure', 'arrival', 'outbound_date'],
+        properties: {
+          departure: { type: 'string', description: 'Departure 3-letter IATA code or city, e.g. YYZ, YVR, YEG' },
+          arrival: { type: 'string', description: 'Arrival 3-letter IATA code or city, e.g. AMD, DEL, ATQ' },
+          outbound_date: { type: 'string', description: 'Departure date in YYYY-MM-DD format, e.g. 2027-01-07' },
+          return_date: { type: 'string', description: 'Optional return date in YYYY-MM-DD format for round-trip' },
+          adults: { type: 'number', description: 'Number of adult passengers (default 1)' },
+          currency: { type: 'string', description: 'Currency code (default CAD)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_web',
       description:
         'Search the live internet via Google Search for up-to-date public travel info, visa rules, exchange rates, airline baggage policies, or weather.',
@@ -1087,6 +1110,29 @@ async function executeTool(name, args = {}, context = {}) {
           summary: res.ok
             ? `Initiated MAYA voice call to ${res.to}`
             : `Voice call failed (${res.error})`,
+        },
+      };
+    }
+    case 'search_live_flights': {
+      const result = await searchCheapestFlights({
+        departure: args.departure,
+        arrival: args.arrival,
+        outboundDate: args.outbound_date,
+        returnDate: args.return_date || '',
+        adults: args.adults || 1,
+        currency: args.currency || 'CAD',
+      });
+      return {
+        data: {
+          ...result,
+          disclaimer: 'Public Google Flights reference fares only. MAYA has NO GDS/airline PNR hold access.',
+        },
+        badge: {
+          tool: name,
+          type: 'read',
+          summary: result.ok
+            ? `Checked Google Flights: ${result.route} (${result.outboundDate})`
+            : `Flight search unavailable (${result.error})`,
         },
       };
     }

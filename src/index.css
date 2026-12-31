@@ -176,16 +176,35 @@ html:not([data-theme="dark"]) .bg-black\/40,
 html:not([data-theme="dark"]) .bg-black\/50,
 html:not([data-theme="dark"]) .bg-black\/30,
 html:not([data-theme="dark"]) .bg-black\/25,
+html:not([data-theme="dark"]) .bg-\[\#09100C\],
 html:not([data-theme="dark"]) .bg-\[\#09100C\]\/90,
 html:not([data-theme="dark"]) .bg-\[\#09120D\],
+html:not([data-theme="dark"]) .bg-\[\#0A120D\],
+html:not([data-theme="dark"]) .bg-\[\#0A120D\]\/90,
+html:not([data-theme="dark"]) .bg-\[\#0a120e\],
 html:not([data-theme="dark"]) .bg-\[\#0A150F\],
 html:not([data-theme="dark"]) .bg-\[\#0B120E\],
 html:not([data-theme="dark"]) .bg-\[\#0C1510\]\/90,
 html:not([data-theme="dark"]) .bg-\[\#070C09\]\/80,
+html:not([data-theme="dark"]) .bg-\[\#070E0A\],
+html:not([data-theme="dark"]) .bg-\[\#070d0a\]\/95,
+html:not([data-theme="dark"]) .bg-\[\#07120B\],
+html:not([data-theme="dark"]) .bg-\[\#060B08\] {
+  background-color: #ffffff !important;
+  color: #1d1d1f !important;
+  border-color: #d2d2d7 !important;
+}
+html:not([data-theme="dark"]) .bg-emerald-950\/60,
 html:not([data-theme="dark"]) .bg-emerald-950\/70,
 html:not([data-theme="dark"]) .bg-emerald-950\/55,
-html:not([data-theme="dark"]) .bg-emerald-950\/85 {
-  background-color: #f2f2f7 !important;
+html:not([data-theme="dark"]) .bg-emerald-950\/85,
+html:not([data-theme="dark"]) .bg-emerald-950\/20 {
+  background-color: rgba(0, 113, 227, 0.1) !important;
+  color: #0071e3 !important;
+  border-color: rgba(0, 113, 227, 0.35) !important;
+}
+html:not([data-theme="dark"]) select option {
+  background-color: #ffffff !important;
   color: #1d1d1f !important;
 }
 html:not([data-theme="dark"]) .border-white\/\[0\.06\],
