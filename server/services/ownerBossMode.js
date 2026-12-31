@@ -13,6 +13,7 @@ import {
   mergeSelfHealPR,
 } from './mayaSelfHeal.js';
 import { formatRouteWithIata } from './socialLeadCapture.js';
+import { initiateOutboundPlivoCall } from './plivoCallService.js';
 
 const KNOWN_OWNER_PROFILES = [
   { tail10: '7802632221', name: 'Pankaj Ji', role: 'Official Office WhatsApp (Guruji Travel)', phone: '+17802632221' },
@@ -310,6 +311,15 @@ export async function handleOwnerWhatsAppCommand(rawText = '', context = {}) {
     const res = await closeSelfHealPR(Number(closeMatch[1]), { reason: `Rejected by ${actorLabel}` });
     if (!res.ok) return `⚠️ Could not close PR #${closeMatch[1]}: ${res.error}`;
     return `🗑️ *PR #${res.prNumber} Closed.* No changes were deployed.`;
+  }
+
+  // 9b. Instant Phone Call Shortcut ("CALL ME" / "MUJHE CALL KARO")
+  if (/^(call\s*me|mujhe\s*call\s*karo|phone\s*karo)$/i.test(text)) {
+    const callRes = await initiateOutboundPlivoCall({ toPhone: owner.phone });
+    if (callRes.ok) {
+      return `📞 *Calling you now, ${owner.name}!*\nPhone: ${owner.phone} (from MAYA ${callRes.from}). Pick up to talk directly with me!`;
+    }
+    return `📞 ${owner.name}, abhi direct phone call connect nahi ho paaya (${callRes.error}).\n\nTab tak aap mujhse 2 tarike se voice par baat kar sakte hain:\n1. Yahin WhatsApp par **Voice Note** bhej dein — main sun kar turant reply karoongi.\n2. **https://www.gurujitravel.online** par **Maya** tab mein Mic button dabakar live voice baat karein.`;
   }
 
   // 10. Explicit Commands Menu Shortcut

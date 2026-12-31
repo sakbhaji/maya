@@ -1,5 +1,5 @@
 import express from 'express';
-import { config, isWhatsAppConfigured } from '../config.js';
+import { config, isGeminiConfigured, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.js';
 import { isEmergencyStopped } from '../services/mayaPolicy.js';
@@ -55,6 +55,77 @@ async function sendWhatsAppText(toPhone, text) {
   return data;
 }
 
+/**
+ * Download a WhatsApp voice note / audio media via Meta Graph API and transcribe via Gemini.
+ */
+async function transcribeWhatsAppAudio(mediaId) {
+  if (!mediaId || !isWhatsAppConfigured || !isGeminiConfigured) return '';
+  try {
+    const version = config.metaGraphApiVersion || 'v27.0';
+    const metaRes = await fetch(
+      `https://graph.facebook.com/${version}/${encodeURIComponent(mediaId)}`,
+      { headers: { Authorization: `Bearer ${config.whatsappToken}` } }
+    );
+    const metaJson = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !metaJson?.url) return '';
+
+    const audioRes = await fetch(metaJson.url, {
+      headers: { Authorization: `Bearer ${config.whatsappToken}` },
+    });
+    if (!audioRes.ok) return '';
+    const arrBuf = await audioRes.arrayBuffer();
+    const base64 = Buffer.from(arrBuf).toString('base64');
+    const mimeType = String(metaJson.mime_type || audioRes.headers.get('content-type') || 'audio/ogg').split(';')[0].trim();
+
+    const model = config.geminiModel || 'gemini-3.5-flash-lite';
+    const key = encodeURIComponent(config.geminiApiKey);
+    const endpoints = config.geminiApiKey.startsWith('AQ.')
+      ? [
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+        ]
+      : [
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
+          `https://aiplatform.googleapis.com/v1/publishers/google/models/${model}:generateContent?key=${key}`,
+        ];
+
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: 'Transcribe this WhatsApp voice note accurately in the exact language spoken (Hindi, Hinglish, Punjabi, or English). Output ONLY the clean transcript text.',
+            },
+            { inlineData: { mimeType, data: base64 } },
+          ],
+        },
+      ],
+      generationConfig: { temperature: 0, maxOutputTokens: 256 },
+    };
+
+    for (const url of endpoints) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const transcript = (data.candidates?.[0]?.content?.parts || [])
+          .filter((p) => p.text)
+          .map((p) => p.text)
+          .join(' ')
+          .trim();
+        if (transcript) return transcript;
+      }
+    }
+  } catch (err) {
+    console.warn('[WhatsApp voice note transcription failed]', err.message);
+  }
+  return '';
+}
+
 async function loadWhatsAppHistory(phoneDigits, limit = 10) {
   if (!supabase || !phoneDigits) return [];
   try {
@@ -103,10 +174,14 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
       const contacts = Array.isArray(value.contacts) ? value.contacts : [];
 
       for (const msg of messages) {
-        if (!msg || msg.type !== 'text') continue;
+        if (!msg || (msg.type !== 'text' && msg.type !== 'audio')) continue;
         const msgId = String(msg.id || '').trim();
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
-        const textBody = String(msg.text?.body || '').trim();
+        let textBody = msg.type === 'text' ? String(msg.text?.body || '').trim() : '';
+        if (msg.type === 'audio' && msg.audio?.id) {
+          const transcript = await transcribeWhatsAppAudio(msg.audio.id);
+          textBody = transcript ? `[Voice Note] ${transcript}` : '';
+        }
         if (!fromPhone || !textBody) continue;
 
         // 1. In-memory + Supabase dedup (prevents duplicate replies on Meta webhook retries)

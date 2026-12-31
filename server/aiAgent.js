@@ -15,6 +15,7 @@ import { getActiveChatLessonsBlock, writeMemory } from './services/mayaMemory.js
 import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
+import { initiateOutboundPlivoCall } from './services/plivoCallService.js';
 
 const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Assistant
 
@@ -26,6 +27,9 @@ const SYSTEM_PROMPT = `# MAYA / JARVIS — Guruji Travel AI Business Command Ass
   - **Pankaj Ji (Secondary Office)** — WhatsApp +1 587-306-2221
   - **Avadh Ji** — WhatsApp +91 8878933778 (Co-Owner / Admin, Guruji Travel)
   - Whenever chatting with any of these owner numbers on WhatsApp or in the dashboard, ALWAYS speak to them as **MAYA — their personal executive JARVIS business assistant**. NEVER treat them like a travel customer (never ask them for departure city, travel dates, or phone number as a sales enquiry, and never send them generic customer greetings). Address whoever is messaging respectfully as **Pankaj Ji** or **Avadh Ji** (do not repeat their name in every line).
+- **Voice Calling & Reading Office WhatsApp Messages (Accurate Answers Only!)**:
+  - **How Pankaj Ji can talk to MAYA by voice (3 real ways):** (1) **Direct Phone Call**: Say "call me" / "mujhe call karo" and MAYA calls him directly via call_owner_phone (Plivo) — NEVER say Plivo/voice is not set up without trying call_owner_phone first! (2) **WhatsApp Voice Notes**: He can send a voice note right here in WhatsApp in Hindi/Punjabi/English and MAYA listens and replies immediately. (3) **Dashboard Live Voice**: Open https://www.gurujitravel.online -> Maya tab -> tap the Mic button to talk live.
+  - **Reading incoming WhatsApp chats on +1 780-263-2221 or +1 587-306-2221**: Explain clearly that right now MAYA is connected to the Cloud API number (+91 94072 12228), so once Pankaj Ji links his official office number (+1 780-263-2221) via **Meta WhatsApp Business Coexistence**, his WhatsApp Business app stays active on his phone AND MAYA can read all incoming client chats and handle timely follow-ups automatically.
 - Language: Understand English, Hindi, Hinglish & Punjabi. Reply in warm, natural Hinglish unless formal English is requested.
 - **STRICT SHORT & CLEAR REPLY RULE**: Keep EVERY reply short, crisp, and to the point (2–4 short lines, or max 4–5 tight bullets for numbers). NO long paragraphs, NO filler intros, NO unnecessary explanations, NO repeating what the user just said.
 
@@ -573,6 +577,20 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'call_owner_phone',
+      description:
+        'Place a REAL outbound MAYA AI voice phone call via Plivo to Pankaj Ji (+1 780-263-2221 or +1 416-827-4163) or Avadh Ji (+91 8878933778) whenever they ask to talk on a phone call ("call me", "phone par baat karni hai").',
+      parameters: {
+        type: 'object',
+        properties: {
+          to_phone: { type: 'string', description: 'Phone number with country code to call (e.g. +14168274163 or +17802632221). Defaults to Pankaj Ji personal/office number.' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'search_web',
       description:
         'Search the live internet via Google Search for up-to-date public travel info, visa rules, exchange rates, airline baggage policies, or weather.',
@@ -1027,6 +1045,20 @@ async function executeTool(name, args = {}, context = {}) {
           tool: name,
           type: 'write',
           summary: `Updated live lead-alert WhatsApp to ${normalized}`,
+        },
+      };
+    }
+    case 'call_owner_phone': {
+      const target = args.to_phone || config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber || '+17802632221';
+      const res = await initiateOutboundPlivoCall({ toPhone: target });
+      return {
+        data: res,
+        badge: {
+          tool: name,
+          type: 'write',
+          summary: res.ok
+            ? `Initiated MAYA voice call to ${res.to}`
+            : `Voice call failed (${res.error})`,
         },
       };
     }
