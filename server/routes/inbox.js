@@ -20,16 +20,7 @@ function parseNotesToMessages(notesText, fallbackChannel = 'instagram', fallback
   lines.forEach((line, idx) => {
     const m = line.match(/^\[([^\]]+)\]\s*\[([^\]]+)\]\s*(.*)$/);
     if (!m) {
-      // Plain unstructured note line
-      messages.push({
-        id: `note_${idx}`,
-        direction: 'in',
-        senderLabel: 'Note',
-        channel: fallbackChannel,
-        channelTag: 'CRM Note',
-        text: line,
-        timestamp: fallbackTs || new Date().toISOString(),
-      });
+      // NEVER convert plain internal CRM notes into fake WhatsApp/IG/FB chat messages
       return;
     }
 
@@ -51,6 +42,15 @@ function parseNotesToMessages(notesText, fallbackChannel = 'instagram', fallback
     if (!body) return;
 
     const tagUpper = tag.toUpperCase();
+    // Skip internal CRM / system / owner-alert notes so Inbox only shows real customer <-> team chats
+    if (
+      tagUpper.includes('CRM') ||
+      tagUpper.includes('NOTE') ||
+      tagUpper.includes('OWNER ALERT') ||
+      tagUpper.includes('SYSTEM')
+    ) {
+      return;
+    }
     const isOutbound =
       tagUpper.startsWith('MAYA') ||
       tagUpper.startsWith('AGENT') ||
@@ -61,7 +61,10 @@ function parseNotesToMessages(notesText, fallbackChannel = 'instagram', fallback
     let msgChannel = fallbackChannel;
     if (tagUpper.includes('IG')) msgChannel = 'instagram';
     else if (tagUpper.includes('FB')) msgChannel = 'facebook';
-    else if (tagUpper.includes('WHATSAPP') || tagUpper.includes('WA')) msgChannel = 'whatsapp';
+    else if (tagUpper.includes('WHATSAPP') || tagUpper.includes('WA')) {
+      // Real WhatsApp messages ONLY come from the whatsapp_messages table — never synthesize WA chats from lead notes
+      return;
+    }
 
     const parsedDate = Date.parse(tsRaw);
     const timestamp = Number.isNaN(parsedDate) ? fallbackTs || new Date().toISOString() : new Date(parsedDate).toISOString();
@@ -316,11 +319,8 @@ router.get('/conversations', async (req, res) => {
       for (const wm of linkedWa) waMap.set(wm.id, wm);
       const waList = Array.from(waMap.values());
 
-      // Avoid duplicating the very first inbound WA note if already in whatsapp_messages
-      const noteMsgs =
-        waList.length > 0
-          ? parsed.messages.filter((pm) => !(pm.channel === 'whatsapp' && pm.direction === 'in' && waList.some((w) => w.text.startsWith(pm.text.slice(0, 60)))))
-          : parsed.messages;
+      // Only real IG/FB logged messages from notes + real rows from whatsapp_messages table
+      const noteMsgs = parsed.messages.filter((pm) => pm.channel === 'instagram' || pm.channel === 'facebook');
 
       const allMsgs = [...noteMsgs, ...waList].sort(
         (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
@@ -329,15 +329,15 @@ router.get('/conversations', async (req, res) => {
       if (allMsgs.length === 0) continue;
 
       const lastMsg = allMsgs[allMsgs.length - 1];
+      // Only list channels that actually have at least 1 real message (never tag a contact as WhatsApp without real WA messages)
       const channelsSet = new Set(allMsgs.map((m) => m.channel));
-      if (primaryChannel !== 'other') channelsSet.add(primaryChannel);
 
       conversations.push({
         id: `lead:${lead.id}`,
         leadId: lead.id,
         clientName: lead.client_name || lead.phone || 'Unknown Contact',
         phone: lead.phone || null,
-        channel: primaryChannel === 'other' ? lastMsg.channel : primaryChannel,
+        channel: lastMsg.channel,
         channels: Array.from(channelsSet),
         senderId: parsed.senderId || null,
         route: lead.route_or_destination ? formatRouteWithIata(lead.route_or_destination) : null,
