@@ -939,11 +939,13 @@ async function executeTool(name, args = {}, context = {}) {
     }
     case 'schedule_follow_up': {
       if (!supabase) throw new Error('Supabase is not configured.');
+      const scheduledFor = args.scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       const payload = {
         client_name: args.client_name,
         phone: args.phone || null,
         channel: ['WhatsApp', 'Call', 'Email'].includes(args.channel) ? args.channel : 'WhatsApp',
-        scheduled_for: args.scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        due_date: scheduledFor,
+        scheduled_for: scheduledFor,
         message_draft: args.message_draft || null,
         status: 'Pending',
       };

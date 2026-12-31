@@ -866,6 +866,7 @@ export async function captureSocialEnquiryLead({
           client_name: displayName,
           phone: effectivePhone || null,
           channel: effectivePhone ? 'WhatsApp' : 'Call',
+          due_date: scheduledFor,
           scheduled_for: scheduledFor,
           message_draft: `${helloText}${waLinkNote}`,
           lead_id: lead.id,

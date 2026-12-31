@@ -70,11 +70,13 @@ router.post('/', async (req, res) => {
   }
 
   try {
+    const scheduledFor = scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const payload = {
       client_name: String(client_name).trim(),
       phone: phone ? String(phone).trim() : null,
       channel: ['WhatsApp', 'Call', 'Email'].includes(channel) ? channel : 'WhatsApp',
-      scheduled_for: scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      due_date: scheduledFor,
+      scheduled_for: scheduledFor,
       message_draft: message_draft ? String(message_draft).trim() : null,
       lead_id: lead_id || null,
       status: 'Pending',

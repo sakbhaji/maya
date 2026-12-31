@@ -222,6 +222,7 @@ router.post('/website', async (req, res) => {
           client_name: lead.client_name,
           phone: lead.phone,
           channel: phone ? 'WhatsApp' : 'Email',
+          due_date: nextFollowUp,
           scheduled_for: nextFollowUp,
           message_draft: `Namaste ${lead.client_name} ji! Thank you for contacting Guruji Travel${route ? ` regarding ${route}` : ''}. Could you share your preferred travel dates so we can send the best options?`,
           status: 'Pending',
@@ -469,6 +470,7 @@ router.post('/:id/journey-note', async (req, res) => {
 
     let createdFollowUp = null;
     if (followUpFor && supabase) {
+      const scheduledIso = new Date(followUpFor).toISOString();
       const { data: fu } = await supabase
         .from('follow_ups')
         .insert({
@@ -476,7 +478,8 @@ router.post('/:id/journey-note', async (req, res) => {
           client_name: updated.client_name,
           phone: updated.phone,
           channel: followUpChannel,
-          scheduled_for: new Date(followUpFor).toISOString(),
+          due_date: scheduledIso,
+          scheduled_for: scheduledIso,
           message_draft: String(note).trim() || `Follow-up with ${updated.client_name}`,
           status: 'Pending',
         })
