@@ -4,6 +4,23 @@ import { supabase } from '../supabaseClient.js';
 
 const router = express.Router();
 
+function toUiStatus(dbStatus) {
+  const s = String(dbStatus || '').trim().toLowerCase();
+  if (s === 'scheduled' || s === 'pending') return 'Pending';
+  if (s === 'sent') return 'Sent';
+  if (s === 'done' || s === 'completed') return 'Completed';
+  if (s === 'cancelled' || s === 'canceled') return 'Cancelled';
+  return 'Pending';
+}
+
+function toDbStatus(uiStatus) {
+  const s = String(uiStatus || '').trim().toLowerCase();
+  if (s === 'pending' || s === 'scheduled') return 'scheduled';
+  if (s === 'completed' || s === 'done' || s === 'sent') return 'done';
+  if (s === 'cancelled' || s === 'canceled') return 'cancelled';
+  return 'scheduled';
+}
+
 function getBaseUrl(req) {
   if (config.publicBaseUrl && !config.publicBaseUrl.includes('localhost')) {
     return config.publicBaseUrl;
@@ -26,30 +43,33 @@ router.get('/', async (req, res) => {
   }
 
   try {
-    let query = supabase
+    const { data, error } = await supabase
       .from('follow_ups')
       .select('*')
       .order('scheduled_for', { ascending: true });
-
-    const statusFilter = req.query.status;
-    if (statusFilter && statusFilter !== 'All') {
-      query = query.eq('status', statusFilter);
-    }
-
-    const { data, error } = await query;
     if (error) throw error;
 
-    const items = data || [];
+    const allItems = (data || []).map((row) => ({
+      ...row,
+      status: toUiStatus(row.status),
+    }));
+
+    const statusFilter = req.query.status;
+    const items =
+      statusFilter && statusFilter !== 'All'
+        ? allItems.filter((i) => i.status === statusFilter)
+        : allItems;
+
     const todayStr = new Date().toISOString().slice(0, 10);
 
     const counts = {
-      total: items.length,
-      pending: items.filter((i) => i.status === 'Pending').length,
-      dueToday: items.filter(
-        (i) => i.status === 'Pending' && String(i.scheduled_for || '').slice(0, 10) <= todayStr
+      total: allItems.length,
+      pending: allItems.filter((i) => i.status === 'Pending').length,
+      dueToday: allItems.filter(
+        (i) => i.status === 'Pending' && String(i.due_date || i.scheduled_for || '').slice(0, 10) <= todayStr
       ).length,
-      sent: items.filter((i) => i.status === 'Sent').length,
-      completed: items.filter((i) => i.status === 'Completed').length,
+      sent: allItems.filter((i) => i.status === 'Sent').length,
+      completed: allItems.filter((i) => i.status === 'Completed').length,
     };
 
     res.json({ items, counts });
@@ -70,6 +90,33 @@ router.post('/', async (req, res) => {
   }
 
   try {
+    let resolvedLeadId = lead_id || null;
+    if (!resolvedLeadId) {
+      const cleanName = String(client_name).trim();
+      const { data: matched } = await supabase
+        .from('leads')
+        .select('id')
+        .ilike('client_name', `%${cleanName}%`)
+        .limit(1);
+      if (matched && matched[0]?.id) {
+        resolvedLeadId = matched[0].id;
+      } else {
+        const { data: fallbackLead } = await supabase
+          .from('leads')
+          .insert({
+            client_name: cleanName,
+            phone: phone ? String(phone).trim() : null,
+            source: 'WhatsApp',
+            service_interest: 'Flight',
+            temperature: 'Warm',
+            status: 'New',
+          })
+          .select('id')
+          .single();
+        resolvedLeadId = fallbackLead?.id || null;
+      }
+    }
+
     const scheduledFor = scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const safeChannel = ['WhatsApp', 'Call', 'Email'].includes(channel) ? channel : 'WhatsApp';
     const cleanDraft = message_draft ? String(message_draft).trim() : null;
@@ -81,14 +128,14 @@ router.post('/', async (req, res) => {
       next_action: (cleanDraft || `${safeChannel} follow-up with ${String(client_name).trim()}`).slice(0, 240),
       scheduled_for: scheduledFor,
       message_draft: cleanDraft,
-      lead_id: lead_id || null,
-      status: 'Pending',
+      lead_id: resolvedLeadId,
+      status: 'scheduled',
     };
 
     const { data, error } = await supabase.from('follow_ups').insert(payload).select('*').single();
     if (error) throw error;
 
-    res.status(201).json(data);
+    res.status(201).json({ ...data, status: toUiStatus(data.status) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -106,8 +153,11 @@ router.patch('/:id', async (req, res) => {
 
   for (const key of allowed) {
     if (req.body?.[key] !== undefined) {
-      updates[key] = req.body[key];
+      updates[key] = key === 'status' ? toDbStatus(req.body[key]) : req.body[key];
     }
+  }
+  if (updates.scheduled_for) {
+    updates.due_date = String(updates.scheduled_for).slice(0, 10);
   }
 
   try {
@@ -118,7 +168,7 @@ router.patch('/:id', async (req, res) => {
       .select('*')
       .single();
     if (error) throw error;
-    res.json(data);
+    res.json({ ...data, status: toUiStatus(data.status) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -170,7 +220,7 @@ router.post('/:id/execute', async (req, res) => {
 
       await supabase
         .from('follow_ups')
-        .update({ status: 'Sent', updated_at: new Date().toISOString() })
+        .update({ status: 'done', updated_at: new Date().toISOString() })
         .eq('id', item.id);
 
       return res.json({ ok: true, channel: 'Call', message: `MAYA is calling ${item.client_name} (${item.phone})!` });
@@ -211,7 +261,7 @@ router.post('/:id/execute', async (req, res) => {
 
       await supabase
         .from('follow_ups')
-        .update({ status: 'Sent', updated_at: new Date().toISOString() })
+        .update({ status: 'done', updated_at: new Date().toISOString() })
         .eq('id', item.id);
 
       try {

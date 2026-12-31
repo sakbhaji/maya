@@ -939,9 +939,33 @@ async function executeTool(name, args = {}, context = {}) {
     }
     case 'schedule_follow_up': {
       if (!supabase) throw new Error('Supabase is not configured.');
+      let leadId = null;
+      const { data: matched } = await supabase
+        .from('leads')
+        .select('id')
+        .ilike('client_name', `%${args.client_name}%`)
+        .limit(1);
+      if (matched && matched[0]?.id) {
+        leadId = matched[0].id;
+      } else {
+        const { data: created } = await supabase
+          .from('leads')
+          .insert({
+            client_name: args.client_name,
+            phone: args.phone || null,
+            source: 'WhatsApp',
+            service_interest: 'Flight',
+            temperature: 'Warm',
+            status: 'New',
+          })
+          .select('id')
+          .single();
+        leadId = created?.id || null;
+      }
       const scheduledFor = args.scheduled_for || new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
       const safeChannel = ['WhatsApp', 'Call', 'Email'].includes(args.channel) ? args.channel : 'WhatsApp';
       const payload = {
+        lead_id: leadId,
         client_name: args.client_name,
         phone: args.phone || null,
         channel: safeChannel,
@@ -949,7 +973,7 @@ async function executeTool(name, args = {}, context = {}) {
         next_action: (args.message_draft || `${safeChannel} follow-up with ${args.client_name}`).slice(0, 240),
         scheduled_for: scheduledFor,
         message_draft: args.message_draft || null,
-        status: 'Pending',
+        status: 'scheduled',
       };
       const { data, error } = await supabase.from('follow_ups').insert(payload).select('*').single();
       if (error) throw error;

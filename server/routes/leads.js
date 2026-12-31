@@ -227,7 +227,7 @@ router.post('/website', async (req, res) => {
           next_action: draftMsg.slice(0, 240),
           scheduled_for: nextFollowUp,
           message_draft: draftMsg,
-          status: 'Pending',
+          status: 'scheduled',
         });
       }
     }
@@ -485,7 +485,7 @@ router.post('/:id/journey-note', async (req, res) => {
           next_action: draftMsg.slice(0, 240),
           scheduled_for: scheduledIso,
           message_draft: draftMsg,
-          status: 'Pending',
+          status: 'scheduled',
         })
         .select()
         .single();

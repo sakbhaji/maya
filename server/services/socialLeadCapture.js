@@ -840,7 +840,7 @@ export async function captureSocialEnquiryLead({
         .from('follow_ups')
         .select('id, status')
         .eq('lead_id', lead.id)
-        .in('status', ['Pending', 'Sent'])
+        .in('status', ['scheduled', 'Pending', 'Sent'])
         .limit(1);
 
       if (!existingFu || existingFu.length === 0) {
@@ -872,7 +872,7 @@ export async function captureSocialEnquiryLead({
           scheduled_for: scheduledFor,
           message_draft: draftMsg,
           lead_id: lead.id,
-          status: 'Pending',
+          status: 'scheduled',
         });
         if (!fuErr) followUpCreated = true;
       }

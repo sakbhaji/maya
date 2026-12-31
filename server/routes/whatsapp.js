@@ -315,7 +315,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
                   next_action: draftMsg.slice(0, 240),
                   scheduled_for: nextFollowUp,
                   message_draft: draftMsg,
-                  status: 'Pending',
+                  status: 'scheduled',
                 });
               } catch {
                 // non-blocking
