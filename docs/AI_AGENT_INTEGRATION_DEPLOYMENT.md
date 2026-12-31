@@ -14,7 +14,7 @@ Replace `<PRODUCTION_ORIGIN>` with your deployed HTTPS domain (shown live inside
 | **OAuth 2.0 Protected Resource Metadata** | `<PRODUCTION_ORIGIN>/.well-known/oauth-protected-resource` | RFC 9728 discovery for ChatGPT / MCP clients |
 | **OAuth 2.0 Auth Server Metadata** | `<PRODUCTION_ORIGIN>/.well-known/oauth-authorization-server` | RFC 8414 discovery (Dynamic Client Registration + PKCE `S256` + Revoke) |
 | **JARVIS Secured REST API** | `<PRODUCTION_ORIGIN>/api/jarvis/*` | Scoped REST API for dashboard, tool invocation, private assets, approvals, audit logs, and independent OpenAI runtime |
-| **Durable Scheduler Cron** | `GET /api/jarvis/scheduler/tick` (`0 * * * *`) | Hourly Vercel Cron executing timezone-aware recurring jobs (including Daily 7:00 AM `America/Edmonton` Branded Poster) |
+| **Durable Scheduler Cron** | `GET /api/jarvis/scheduler/tick` (`0 14 * * *`) | Daily Vercel Cron (14:00 UTC = 7:00 AM `America/Edmonton` MST; Hobby-plan compatible) executing timezone-aware recurring jobs |
 | **Dashboard UI** | Sidebar → **Agent Hub** | 7 governance tabs: AI Memory, AI Decisions, Scheduled Tasks, Creative Studio, Approvals, Activity Logs, Integration Settings |
 
 ---
