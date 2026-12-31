@@ -710,6 +710,7 @@ export const db = {
       const { data, error } = await supabase
         .from('chat_sessions')
         .select('*')
+        .neq('title', '__MAYA_LIVING_MEMORY__')
         .order('updated_at', { ascending: false })
         .limit(40);
       if (error) throw new Error(error.message);
@@ -816,7 +817,7 @@ export const db = {
     const q = String(query || '').trim();
     if (supabase) {
       const [{ data: sessions }, msgRes] = await Promise.all([
-        supabase.from('chat_sessions').select('id, title, updated_at').order('updated_at', { ascending: false }).limit(60),
+        supabase.from('chat_sessions').select('id, title, updated_at').neq('title', '__MAYA_LIVING_MEMORY__').order('updated_at', { ascending: false }).limit(60),
         q
           ? supabase
               .from('chat_messages')

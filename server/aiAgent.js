@@ -11,7 +11,7 @@ import {
 import { generateCampaignDraft, publishApprovedCampaignDraft } from './services/campaignStudio.js';
 import { createInvoice, sendInvoice } from './services/invoiceService.js';
 import { getCommandCentreData, resolveDateRange } from './services/commandCentre.js';
-import { getActiveChatLessonsBlock, writeMemory } from './services/mayaMemory.js';
+import { autoExtractAndUpdateMemory, deleteMemory, getActiveChatLessonsBlock, listMemories, updateMemory, writeMemory } from './services/mayaMemory.js';
 import { replyToAllPendingMetaMessages } from './services/metaAutoReply.js';
 import { buildDynamicSkillPrompt } from './services/skillLoader.js';
 import { getActiveOwnerAlertNumber, sendOwnerLeadAlert, sendWhatsAppDirectText, sendWhatsAppHello } from './services/socialLeadCapture.js';
@@ -618,6 +618,55 @@ const SUPABASE_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'list_maya_memories',
+      description:
+        'Read MAYA\'s live self-updating long-term memory (verified owner rules, business preferences, client VIP notes, and learned lessons). Use whenever the owner asks "tumhe kya-kya yaad hai?" or before updating/forgetting a rule.',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: { type: 'string', enum: ['owner_rule', 'business', 'chat_lesson'], description: 'Optional filter by memory scope' },
+          limit: { type: 'number', description: 'Max memories to return (default 30)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'save_maya_memory',
+      description:
+        'Save or update a persistent fact, business rule, or preference in MAYA\'s self-updating living memory. Pass replaces_id to update an existing memory in place.',
+      parameters: {
+        type: 'object',
+        required: ['text'],
+        properties: {
+          text: { type: 'string', description: 'Concise, clear rule or fact to remember permanently' },
+          scope: { type: 'string', enum: ['owner_rule', 'business'], description: 'Use owner_rule for strict instructions, business for general facts/preferences' },
+          category: { type: 'string', enum: ['procedural', 'semantic', 'decision', 'operational'] },
+          importance: { type: 'number', description: 'Priority 1-100 (default 85 for owner rules)' },
+          replaces_id: { type: 'string', description: 'Optional existing memory ID to update in place' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'forget_maya_memory',
+      description:
+        'Delete an outdated or cancelled memory/rule from MAYA\'s living memory by its ID (call list_maya_memories first to find the exact ID).',
+      parameters: {
+        type: 'object',
+        required: ['id'],
+        properties: {
+          id: { type: 'string', description: 'Exact memory ID to delete' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'send_whatsapp_text',
       description:
         'Send a REAL free-form WhatsApp text message via Meta Cloud API to Pankaj Ji (+1 780-263-2221 by default, or +1 416-827-4163) or any active WhatsApp contact inside the 24-hour window. NEVER claim a message was sent unless this tool returns sent: true.',
@@ -1188,6 +1237,43 @@ async function executeTool(name, args = {}, context = {}) {
         },
       };
     }
+    case 'list_maya_memories': {
+      const rows = await listMemories({ scope: args.scope || null, limit: args.limit || 30 });
+      return {
+        data: { count: rows.length, memories: rows.map((m) => ({ id: m.id, scope: m.scope, category: m.category, text: m.text, importance: m.importance, verified: m.verified, updated_at: m.updated_at })) },
+        badge: { tool: name, type: 'read', summary: `Read ${rows.length} saved MAYA living memory item(s)` },
+      };
+    }
+    case 'save_maya_memory': {
+      const saved = args.replaces_id
+        ? await updateMemory(args.replaces_id, {
+            text: args.text,
+            scope: args.scope || 'owner_rule',
+            category: args.category || 'procedural',
+            importance: args.importance || 85,
+            verified: (args.scope || 'owner_rule') === 'owner_rule',
+            source: 'owner_explicit',
+          })
+        : await writeMemory({
+            text: args.text,
+            scope: args.scope || 'owner_rule',
+            category: args.category || 'procedural',
+            importance: args.importance || 85,
+            verified: (args.scope || 'owner_rule') === 'owner_rule',
+            source: 'owner_explicit',
+          });
+      return {
+        data: { ok: Boolean(saved), memory: saved },
+        badge: { tool: name, type: 'write', summary: args.replaces_id ? 'Updated MAYA living memory' : 'Saved new MAYA living memory' },
+      };
+    }
+    case 'forget_maya_memory': {
+      const res = await deleteMemory(args.id);
+      return {
+        data: res,
+        badge: { tool: name, type: 'write', summary: res.deleted ? `Removed MAYA memory ${args.id}` : `Memory ${args.id} not found` },
+      };
+    }
     case 'send_whatsapp_text': {
       const res = await sendWhatsAppDirectText({
         toPhone: args.to_phone || '',
@@ -1439,6 +1525,7 @@ async function runMetaAIAgent(historyMessages, userMessage, attachments = []) {
         toolOutputs,
       });
       const finalReply = appendVerifiedActionReceipt(layer2.reply, executedTools);
+      void autoExtractAndUpdateMemory({ userMessage, mayaReply: finalReply, source: 'owner_chat' });
       return {
         reply: finalReply,
         actions,
@@ -1620,6 +1707,7 @@ async function runGeminiFallbackAgent(historyMessages, userMessage, attachments 
         toolOutputs,
       });
       const finalReply = appendVerifiedActionReceipt(layer2.reply, executedTools);
+      void autoExtractAndUpdateMemory({ userMessage, mayaReply: finalReply, source: 'owner_chat' });
       return {
         reply: finalReply,
         actions,
