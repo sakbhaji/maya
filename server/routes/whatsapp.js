@@ -25,7 +25,7 @@ function claimWaMessage(msgId) {
   return true;
 }
 
-async function sendWhatsAppText(toPhone, text) {
+export async function sendWhatsAppText(toPhone, text) {
   if (!isWhatsAppConfigured) {
     throw new Error('WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID are required in .env.');
   }

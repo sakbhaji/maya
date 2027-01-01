@@ -1,8 +1,10 @@
-import { db } from '../supabaseClient.js';
+import { config } from '../config.js';
+import { db, supabase } from '../supabaseClient.js';
 import { getCommandCentreData } from './commandCentre.js';
 import { agentStore, DEFAULT_CLIENT_ID } from './agentStore.js';
 import { hasScope } from './agentAuth.js';
-import { generateMarketingPoster } from './posterStudio.js';
+import { generateMarketingPoster, getStoredPosterById, sendWhatsAppImagePreview } from './posterStudio.js';
+import { sendWhatsAppText } from '../routes/whatsapp.js';
 import { cancelPendingLeadFollowups, computeNextRunIso, executeScheduledJob } from './agentScheduler.js';
 
 export const AGENT_TOOL_DEFINITIONS = [
@@ -245,6 +247,56 @@ export const AGENT_TOOL_DEFINITIONS = [
         title: { type: 'string' },
         summary: { type: 'string' },
         payload: { type: 'object' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'send_whatsapp_media',
+    scope: 'write',
+    description:
+      'Send a stored poster or uploaded image asset directly via WhatsApp Cloud API. Accepts asset_id (from upload_private_asset, generate_and_store_poster_asset, or Creative Studio draft id) or a direct HTTPS image_url.',
+    inputSchema: {
+      type: 'object',
+      required: ['phone'],
+      properties: {
+        phone: {
+          type: 'string',
+          description: 'Recipient phone number with country code, e.g. +91 8878933778 or +1 780-263-2221',
+        },
+        asset_id: {
+          type: 'string',
+          description: 'Asset ID (ast_...), Poster ID (gtp_...), or Creative Studio draft ID',
+        },
+        image_url: {
+          type: 'string',
+          description: 'Optional direct public HTTPS image URL if not using asset_id',
+        },
+        caption: {
+          type: 'string',
+          description: 'Optional WhatsApp image caption (max 1000 chars)',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'send_whatsapp_message',
+    scope: 'write',
+    description:
+      'Send a direct WhatsApp text message (e.g. flight price quotes, owner alerts, or daily briefings) via WhatsApp Cloud API.',
+    inputSchema: {
+      type: 'object',
+      required: ['phone', 'message'],
+      properties: {
+        phone: {
+          type: 'string',
+          description: 'Recipient phone number with country code, e.g. +91 8878933778 or +1 780-263-2221',
+        },
+        message: {
+          type: 'string',
+          description: 'Text message body (max 4000 chars)',
+        },
       },
       additionalProperties: false,
     },
@@ -568,6 +620,115 @@ export async function invokeAgentTool({
           requestMeta: { approvalId: approval.id },
         });
         return { ok: true, queuedForApproval: true, approval };
+      }
+      case 'send_whatsapp_media': {
+        const phone = String(args.phone || '').trim();
+        if (!phone) {
+          throw Object.assign(new Error('Recipient phone number with country code is required.'), { statusCode: 400 });
+        }
+        const rawBase = String(config.publicBaseUrl || '').replace(/\/+$/, '');
+        let resolvedUrl = String(args.image_url || '').trim();
+        let resolvedCaption = String(args.caption || '').trim();
+        const assetId = String(args.asset_id || '').trim();
+
+        if (!resolvedUrl && assetId) {
+          // 1. Check private asset storage (ast_...)
+          const priv = await agentStore.getPrivateAsset(assetId);
+          if (priv && priv.client_id === clientId) {
+            resolvedUrl = `${rawBase}/api/jarvis/assets/${priv.assetId}?token=${priv.accessToken}`;
+          }
+          // 2. Check Poster Studio storage (gtp_...)
+          if (!resolvedUrl) {
+            const poster = await getStoredPosterById(assetId);
+            if (poster) {
+              resolvedUrl = `${rawBase}/api/posters/${poster.posterId}.${poster.ext || 'png'}`;
+              if (!resolvedCaption && poster.caption) resolvedCaption = poster.caption;
+            }
+          }
+          // 3. Check Creative Studio drafts by draft.id or draft.asset_id
+          if (!resolvedUrl) {
+            const drafts = await agentStore.listDrafts(clientId, 'all');
+            const match = drafts.find((d) => d.id === assetId || d.asset_id === assetId);
+            if (match?.asset_url) {
+              resolvedUrl = match.asset_url.startsWith('http')
+                ? match.asset_url
+                : `${rawBase}${match.asset_url.startsWith('/') ? '' : '/'}${match.asset_url}`;
+              if (!resolvedCaption && match.body) {
+                resolvedCaption = [match.body, match.hashtags].filter(Boolean).join('\n\n');
+              }
+            }
+          }
+        }
+
+        if (!resolvedUrl || !/^https:\/\//i.test(resolvedUrl)) {
+          throw Object.assign(
+            new Error(
+              assetId
+                ? `Asset "${assetId}" could not be resolved to a public HTTPS image URL.`
+                : 'Either asset_id or a public HTTPS image_url is required.'
+            ),
+            { statusCode: 400 }
+          );
+        }
+
+        const waRes = await sendWhatsAppImagePreview({
+          toPhone: phone,
+          imageUrl: resolvedUrl,
+          caption: resolvedCaption,
+        });
+        if (!waRes.sent) {
+          throw Object.assign(new Error(`WhatsApp media send failed: ${waRes.reason || 'Unknown error'}`), {
+            statusCode: 502,
+          });
+        }
+
+        if (supabase) {
+          await supabase
+            .from('whatsapp_messages')
+            .insert({
+              wa_message_id: waRes.messageId || null,
+              phone_number: waRes.toPhone || phone,
+              direction: 'Outbound',
+              message_text: `[Media: ${assetId || resolvedUrl}] ${resolvedCaption}`.trim().slice(0, 2000),
+              replied_by_maya: true,
+              delivery_status: 'Sent',
+            })
+            .catch(() => {});
+        }
+
+        result = {
+          ok: true,
+          sent: true,
+          toPhone: waRes.toPhone || phone,
+          messageId: waRes.messageId,
+          assetId: assetId || null,
+          imageUrl: resolvedUrl,
+        };
+        break;
+      }
+      case 'send_whatsapp_message': {
+        const phone = String(args.phone || '').trim();
+        const message = String(args.message || '').trim();
+        if (!phone || !message) {
+          throw Object.assign(new Error('Both phone and message are required.'), { statusCode: 400 });
+        }
+        const sent = await sendWhatsAppText(phone, message);
+        const messageId = sent?.messages?.[0]?.id || null;
+        if (supabase) {
+          await supabase
+            .from('whatsapp_messages')
+            .insert({
+              wa_message_id: messageId,
+              phone_number: phone,
+              direction: 'Outbound',
+              message_text: message.slice(0, 4000),
+              replied_by_maya: true,
+              delivery_status: 'Sent',
+            })
+            .catch(() => {});
+        }
+        result = { ok: true, sent: true, toPhone: phone, messageId };
+        break;
       }
       case 'schedule_job': {
         const job = await agentStore.saveJob(clientId, {

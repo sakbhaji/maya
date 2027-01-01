@@ -203,7 +203,10 @@ async function run() {
         body: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
       });
       assert.equal(list.status, 200);
-      assert.equal(list.json.result.tools.length, 20);
+      assert.equal(list.json.result.tools.length, 22);
+      const toolNames = list.json.result.tools.map((t) => t.name);
+      assert.ok(toolNames.includes('send_whatsapp_media'), 'send_whatsapp_media must be exposed via MCP');
+      assert.ok(toolNames.includes('send_whatsapp_message'), 'send_whatsapp_message must be exposed via MCP');
 
       const resRead = await reqJson(port, '/api/mcp', {
         method: 'POST',
