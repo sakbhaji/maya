@@ -141,7 +141,7 @@ export const adsPerformanceMonitorTask = schedules.task({
             agent_role: 'Critic',
             task_title: `6h Meta Ads Audit (${recs.length} recommendation${recs.length > 1 ? 's' : ''})`,
             status: 'Pending Approval',
-            review_verdict: 'Awaiting Client Approval',
+            review_verdict: 'Pending',
             notes: recs.map((r) => `${r.campaign}: ${r.text}`).join(' | '),
           })
           .catch(() => {});
@@ -272,7 +272,8 @@ export const jarvisHourlyScheduler = schedules.task({
     logger.info('Hourly JARVIS scheduler completed', {
       scheduledAt: payload.timestamp,
       timezone: payload.timezone,
-      ranCount: result?.ran?.length ?? 0,
+      executedCount: result?.executed ?? 0,
+      checkedCount: result?.checked ?? 0,
     });
     return result;
   },
