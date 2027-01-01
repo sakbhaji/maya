@@ -281,9 +281,81 @@ function normalizePhoneKey(phoneDigits) {
   return digits.slice(-10) || digits;
 }
 
-export function buildWhatsAppFlowMessage(nodeKey) {
+const CLOSING_PREFIX = 'Thank you so much for reaching out to Guruji Travel!';
+
+function buildClosingSummaryMessage(vars = {}, serviceInterest = '') {
+  const s = String(serviceInterest || vars.service || '').toLowerCase();
+
+  if (s.includes('visa')) {
+    const lines = [
+      `${CLOSING_PREFIX} 😊🛂`,
+      '',
+      'Here is a quick summary of your enquiry:',
+      `• Service: Visa Services${vars.selection ? ` (${vars.selection})` : ''}`,
+      vars.applying_from ? `• Applying From: ${vars.applying_from}` : null,
+      vars.visiting_country ? `• Visiting Country: ${vars.visiting_country}` : null,
+      '',
+      'Our team is reviewing your visa enquiry and will get back to you shortly to guide you step by step. We truly appreciate your trust in Guruji Travel! 🙏',
+    ];
+    return lines.filter((l) => l !== null).join('\n');
+  }
+
+  if (s.includes('existing') || s.includes('booking')) {
+    const lines = [
+      `${CLOSING_PREFIX} 😊📋`,
+      '',
+      'Here is a quick summary of your request:',
+      `• Service: Existing Booking${vars.selection ? ` (${vars.selection})` : ''}`,
+      vars.booking_details ? `• Details: ${vars.booking_details}` : null,
+      '',
+      'Our support team is checking your booking right away and will get back to you shortly. Thank you for travelling with Guruji Travel! 🙏',
+    ];
+    return lines.filter((l) => l !== null).join('\n');
+  }
+
+  if (s.includes('package') || s.includes('tour')) {
+    const lines = [
+      `${CLOSING_PREFIX} 😊🌍`,
+      '',
+      'Here is a quick summary of your enquiry:',
+      '• Service: Tour Packages',
+      vars.destination ? `• Destination: ${vars.destination}` : null,
+      vars.dates ? `• Travel Dates: ${vars.dates}` : null,
+      vars.people ? `• Travellers: ${vars.people}` : null,
+      '',
+      'Our travel specialist is reviewing your request and will get back to you shortly with the best package options. We truly appreciate your trust in Guruji Travel! 🙏',
+    ];
+    return lines.filter((l) => l !== null).join('\n');
+  }
+
+  // Flight Booking (default)
+  const lines = [
+    `${CLOSING_PREFIX} 😊✈️`,
+    '',
+    'Here is a quick summary of your enquiry:',
+    `• Service: Flight Booking${vars.selection ? ` (${vars.selection})` : ''}`,
+    vars.route ? `• Route: ${vars.route}` : null,
+    vars.dates ? `• Travel Dates: ${vars.dates}` : null,
+    vars.people ? `• Travellers: ${vars.people}` : null,
+    '',
+    'Our travel specialist is reviewing your request and will get back to you shortly with the best available options. We truly appreciate your trust in Guruji Travel! 🙏',
+  ];
+  return lines.filter((l) => l !== null).join('\n');
+}
+
+function isClosingMessageText(txt) {
+  const clean = String(txt || '').trim();
+  return clean.startsWith(CLOSING_PREFIX) || clean === GURUJI_FLOW_NODES.closing.config.text;
+}
+
+export function buildWhatsAppFlowMessage(nodeKey, vars = {}, serviceInterest = '') {
   const node = GURUJI_FLOW_NODES[nodeKey];
   if (!node || node.node_type === 'end') return null;
+
+  if (nodeKey === 'closing') {
+    const text = buildClosingSummaryMessage(vars, serviceInterest);
+    return { kind: 'text', nodeKey, text, logText: text };
+  }
 
   if (node.node_type === 'send_list') {
     const interactive = {
@@ -360,7 +432,7 @@ function hydrateSessionFromHistory(history = [], now = Date.now()) {
     const m = history[i];
     if (m.role !== 'assistant') continue;
     const content = String(m.content || '').trim();
-    if (content === GURUJI_FLOW_NODES.closing.config.text) {
+    if (isClosingMessageText(content)) {
       return null;
     }
     if (content.startsWith('[Flow List: main_menu]')) {
@@ -390,7 +462,7 @@ function hydrateSessionFromHistory(history = [], now = Date.now()) {
     if (clean === 'Which country are you applying from?') return 'visa_from';
     if (clean === 'Which country are you visiting?') return 'visa_to';
     if (clean === 'Please share your booking details.') return 'existing_details';
-    if (clean === GURUJI_FLOW_NODES.closing.config.text) return 'done';
+    if (isClosingMessageText(clean)) return 'done';
     return null;
   };
 
@@ -545,7 +617,7 @@ export function processWhatsAppFlowTurn({
       handled: true,
       nodeKey: nextKey,
       completed: isTerminal,
-      outbound: buildWhatsAppFlowMessage(nextKey),
+      outbound: buildWhatsAppFlowMessage(nextKey, nextVars, session.serviceInterest),
       vars: nextVars,
       leadUpdate: {
         service_interest: mapCrmServiceInterest(session.serviceInterest),
