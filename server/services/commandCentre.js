@@ -13,6 +13,37 @@ import { listTriggerRuns } from './triggerClient.js';
 
 const META_TIMEOUT_MS = 8000;
 
+function zonedWallTimeToUtcIso(ymd, hour, minute, second, ms, timeZone) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const utcGuessMs = Date.UTC(y, m - 1, d, hour, minute, second, ms);
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(utcGuessMs)).map((p) => [p.type, p.value]));
+    const zonedAsUtcMs = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour === '24' ? 0 : parts.hour),
+      Number(parts.minute),
+      Number(parts.second),
+      ms
+    );
+    const offsetMs = zonedAsUtcMs - utcGuessMs;
+    return new Date(utcGuessMs - offsetMs).toISOString();
+  } catch {
+    return new Date(utcGuessMs).toISOString();
+  }
+}
+
 export function resolveDateRange(range = '30d', fromParam = '', toParam = '') {
   // Anchor "Today" to Canada (America/Toronto) business day, not UTC server time
   const tz = process.env.AGENCY_TIMEZONE || 'America/Toronto';
@@ -65,10 +96,10 @@ export function resolveDateRange(range = '30d', fromParam = '', toParam = '') {
     label = 'Last 30 Days';
   }
 
-  const startIso = new Date(`${sinceDate}T00:00:00-05:00`).toISOString();
-  const endIso = new Date(`${untilDate}T23:59:59.999-05:00`).toISOString();
-  const todayStartIso = new Date(`${todayYmd}T00:00:00-05:00`).toISOString();
-  const todayEndIso = new Date(`${todayYmd}T23:59:59.999-05:00`).toISOString();
+  const startIso = zonedWallTimeToUtcIso(sinceDate, 0, 0, 0, 0, tz);
+  const endIso = zonedWallTimeToUtcIso(untilDate, 23, 59, 59, 999, tz);
+  const todayStartIso = zonedWallTimeToUtcIso(todayYmd, 0, 0, 0, 0, tz);
+  const todayEndIso = zonedWallTimeToUtcIso(todayYmd, 23, 59, 59, 999, tz);
 
   return {
     range,
@@ -876,10 +907,22 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '', 
   const waToday = whatsappRes.rows.filter((w) => isToday(w.created_at));
   const leadsToday = leadsRes.rows.filter((l) => isToday(l.created_at));
 
+  const todayWaSenders = new Set(
+    waToday
+      .filter((w) => w.direction === 'Inbound')
+      .map((w) => String(w.phone_number || '').replace(/\D/g, '').slice(-10))
+      .filter(Boolean)
+  ).size;
+  const todaySocialLogs = metaLogsToday.filter((m) => m.status !== 'skipped').length;
+  const todayWaLeads = leadsToday.filter((l) => l.source === 'WhatsApp').length;
+  const todaySocialLeads = leadsToday.filter((l) => l.source === 'Facebook' || l.source === 'Instagram').length;
+  const todayOtherLeads = leadsToday.filter((l) => !['WhatsApp', 'Facebook', 'Instagram'].includes(l.source)).length;
+
+  // Use per-channel max instead of summing overlapping leads + raw messages/logs
   const todayEnquiries =
-    leadsToday.length +
-    metaLogsToday.filter((m) => m.status !== 'skipped').length +
-    waToday.filter((w) => w.direction === 'Inbound').length;
+    todayOtherLeads +
+    Math.max(todayWaLeads, todayWaSenders) +
+    Math.max(todaySocialLeads, todaySocialLogs);
 
   const todayAiReplies =
     metaLogsToday.filter((m) => m.status === 'sent').length +
@@ -924,17 +967,24 @@ export async function getCommandCentreData({ range = '30d', from = '', to = '', 
     igDms: mergeChannel(metaSocial.igDms, igDmLogs),
   };
 
-  const fbEnquiries =
-    leads.filter((l) => l.source === 'Facebook').length +
-    socialBreakdown.fbComments.received +
-    socialBreakdown.fbDms.received;
-  const igEnquiries =
-    leads.filter((l) => l.source === 'Instagram').length +
-    socialBreakdown.igComments.received +
-    socialBreakdown.igDms.received;
-  const waEnquiries =
-    leads.filter((l) => l.source === 'WhatsApp').length +
-    waInRange.filter((w) => w.direction === 'Inbound').length;
+  const fbEnquiries = Math.max(
+    leads.filter((l) => l.source === 'Facebook').length,
+    socialBreakdown.fbComments.received + socialBreakdown.fbDms.received
+  );
+  const igEnquiries = Math.max(
+    leads.filter((l) => l.source === 'Instagram').length,
+    socialBreakdown.igComments.received + socialBreakdown.igDms.received
+  );
+  const waInboundUnique = new Set(
+    waInRange
+      .filter((w) => w.direction === 'Inbound')
+      .map((w) => String(w.phone_number || '').replace(/\D/g, '').slice(-10))
+      .filter(Boolean)
+  ).size;
+  const waEnquiries = Math.max(
+    leads.filter((l) => l.source === 'WhatsApp').length,
+    waInboundUnique
+  );
   const emailEnquiries = leads.filter((l) => (l.source || '').toLowerCase() === 'email').length;
 
   const commentsReceived = socialBreakdown.fbComments.received + socialBreakdown.igComments.received;

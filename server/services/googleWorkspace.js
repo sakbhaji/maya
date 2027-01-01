@@ -21,8 +21,44 @@ const GOOGLE_SCOPES = [
 function getEncryptionKey() {
   const secret =
     config.googleTokenEncryptionKey ||
-    `${config.googleClientSecret || 'guruji-default-secret'}:${config.supabaseKey || 'salt'}`;
+    (config.googleClientSecret ? `${config.googleClientSecret}:${config.supabaseKey || ''}` : '');
+  if (!secret) {
+    throw new Error('GOOGLE_TOKEN_ENCRYPTION_KEY or GOOGLE_CLIENT_SECRET must be configured.');
+  }
   return crypto.createHash('sha256').update(secret).digest();
+}
+
+export function createGoogleOAuthState() {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const ts = String(Date.now());
+  const payload = `${nonce}.${ts}`;
+  const sig = crypto.createHmac('sha256', getEncryptionKey()).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+export function verifyGoogleOAuthState(state, expectedState = '', maxAgeMs = 10 * 60 * 1000) {
+  const raw = String(state || '').trim();
+  const parts = raw.split('.');
+  if (parts.length !== 3) return false;
+  const [nonce, tsStr, sig] = parts;
+  if (!nonce || !/^\d+$/.test(tsStr) || !/^[0-9a-f]{64}$/i.test(sig || '')) return false;
+  const age = Date.now() - Number(tsStr);
+  if (age < 0 || age > maxAgeMs) return false;
+  const payload = `${nonce}.${tsStr}`;
+  const expectedSig = crypto.createHmac('sha256', getEncryptionKey()).update(payload).digest('hex');
+  try {
+    const a = Buffer.from(sig, 'hex');
+    const b = Buffer.from(expectedSig, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    if (expectedState) {
+      const c = Buffer.from(raw, 'utf8');
+      const d = Buffer.from(String(expectedState), 'utf8');
+      if (c.length !== d.length || !crypto.timingSafeEqual(c, d)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function encryptToken(plainText) {
@@ -59,7 +95,7 @@ function resolveRedirectUri(origin = '') {
   return `${base}/api/google/callback`;
 }
 
-export function getGoogleAuthUrl(origin = '') {
+export function getGoogleAuthUrl(origin = '', state = '') {
   if (!isGoogleOAuthConfigured) {
     throw new Error('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be configured in environment variables.');
   }
@@ -72,6 +108,7 @@ export function getGoogleAuthUrl(origin = '') {
     include_granted_scopes: 'true',
     scope: GOOGLE_SCOPES.join(' '),
   });
+  if (state) params.set('state', state);
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
 
@@ -1186,11 +1223,22 @@ export async function getGoogleWorkspaceOverview(accountEmail = '') {
   }
 }
 
-function buildRawMimeEmail({ to, subject, body, attachment = null }) {
+function sanitizeMimeHeader(value) {
+  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+function sanitizeMimeToken(value, fallback) {
+  const clean = String(value || '').replace(/[\r\n"\\]+/g, '').trim();
+  return clean || fallback;
+}
+
+export function buildRawMimeEmail({ to, subject, body, attachment = null }) {
+  const safeTo = sanitizeMimeHeader(to);
+  const safeSubject = sanitizeMimeHeader(subject);
   if (!attachment) {
     const lines = [
-      `To: ${to}`,
-      `Subject: ${subject}`,
+      `To: ${safeTo}`,
+      `Subject: ${safeSubject}`,
       'Content-Type: text/plain; charset="UTF-8"',
       'MIME-Version: 1.0',
       '',
@@ -1200,9 +1248,11 @@ function buildRawMimeEmail({ to, subject, body, attachment = null }) {
   }
 
   const boundary = `guruji_boundary_${Date.now()}`;
+  const safeMimeType = sanitizeMimeToken(attachment.mimeType, 'application/pdf');
+  const safeFilename = sanitizeMimeToken(attachment.filename, 'document.pdf');
   const lines = [
-    `To: ${to}`,
-    `Subject: ${subject}`,
+    `To: ${safeTo}`,
+    `Subject: ${safeSubject}`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${boundary}"`,
     '',
@@ -1212,9 +1262,9 @@ function buildRawMimeEmail({ to, subject, body, attachment = null }) {
     body || '',
     '',
     `--${boundary}`,
-    `Content-Type: ${attachment.mimeType || 'application/pdf'}; name="${attachment.filename || 'document.pdf'}"`,
+    `Content-Type: ${safeMimeType}; name="${safeFilename}"`,
     'Content-Transfer-Encoding: base64',
-    `Content-Disposition: attachment; filename="${attachment.filename || 'document.pdf'}"`,
+    `Content-Disposition: attachment; filename="${safeFilename}"`,
     '',
     attachment.base64,
     `--${boundary}--`,

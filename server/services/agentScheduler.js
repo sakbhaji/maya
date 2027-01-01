@@ -34,16 +34,46 @@ export function getLocalTimeParts(timezone = 'America/Edmonton', date = new Date
   }
 }
 
+function zonedWallTimeToUtcDate(ymd, hour, minute, timeZone) {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const utcGuessMs = Date.UTC(y, m - 1, d, hour, minute, 0, 0);
+  try {
+    const fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    const parts = Object.fromEntries(fmt.formatToParts(new Date(utcGuessMs)).map((p) => [p.type, p.value]));
+    const zonedAsUtcMs = Date.UTC(
+      Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+      Number(parts.hour === '24' ? 0 : parts.hour),
+      Number(parts.minute),
+      Number(parts.second),
+      0
+    );
+    return new Date(utcGuessMs - (zonedAsUtcMs - utcGuessMs));
+  } catch {
+    return new Date(utcGuessMs);
+  }
+}
+
 export function computeNextRunIso(job, fromDate = new Date()) {
   const tz = job.timezone || 'America/Edmonton';
-  const targetHour = Number(job.schedule_hour ?? 7);
-  const targetMinute = Number(job.schedule_minute ?? 0);
+  const targetHour = Math.min(23, Math.max(0, Number(job.schedule_hour ?? 7)));
+  const targetMinute = Math.min(59, Math.max(0, Number(job.schedule_minute ?? 0)));
   const nowParts = getLocalTimeParts(tz, fromDate);
   const daysToAdd =
     nowParts.hour > targetHour || (nowParts.hour === targetHour && nowParts.minute >= targetMinute) ? 1 : 0;
-  // Approximate next run timestamp in UTC for sorting/display (exact match uses localDate + hour)
-  const approx = new Date(fromDate.getTime() + daysToAdd * 86400000);
-  return approx.toISOString();
+  const [y, m, d] = nowParts.localDate.split('-').map(Number);
+  const targetYmd = new Date(Date.UTC(y, m - 1, d + daysToAdd, 12, 0, 0)).toISOString().slice(0, 10);
+  return zonedWallTimeToUtcDate(targetYmd, targetHour, targetMinute, tz).toISOString();
 }
 
 async function notifyWebhook(webhookUrl, payload) {
@@ -394,8 +424,11 @@ export async function runDueScheduledJobs(clientId = DEFAULT_CLIENT_ID) {
 
     let isDue = false;
     if (job.recurring && job.schedule_hour !== null && job.schedule_hour !== undefined) {
-      // Due when current local hour matches schedule_hour (or passed it today) and hasn't run today yet
-      isDue = local.hour >= Number(job.schedule_hour) && job.last_run_date_local !== local.localDate;
+      const targetHour = Number(job.schedule_hour);
+      const targetMinute = Number(job.schedule_minute ?? 0);
+      isDue =
+        (local.hour > targetHour || (local.hour === targetHour && local.minute >= targetMinute)) &&
+        job.last_run_date_local !== local.localDate;
     } else if (job.next_run_at) {
       isDue = new Date(job.next_run_at).getTime() <= Date.now();
     }
