@@ -4,6 +4,21 @@ import { supabase } from '../supabaseClient.js';
 import { agentStore, DEFAULT_CLIENT_ID } from './agentStore.js';
 import { getStoredPosterById, publishInstagramPost } from './posterStudio.js';
 
+export function redactTokenInUrl(value) {
+  return String(value || '').replace(/([?&]token=)[^&\s"']+/gi, '$1[REDACTED]');
+}
+
+function redactDeep(input) {
+  if (typeof input === 'string') return redactTokenInUrl(input);
+  if (Array.isArray(input)) return input.map(redactDeep);
+  if (input && typeof input === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(input)) out[k] = redactDeep(v);
+    return out;
+  }
+  return input;
+}
+
 const VALID_STATUSES = new Set([
   'draft',
   'pending_approval',
@@ -405,7 +420,7 @@ export async function publishScheduledPostNow({
   actor = 'content_scheduler',
 } = {}) {
   const all = await fetchAllClientPosts(clientId);
-  const post = all.find((p) => p.id === postId);
+  let post = all.find((p) => p.id === postId);
   if (!post) {
     throw Object.assign(new Error(`Scheduled post "${postId}" not found.`), { statusCode: 404 });
   }
@@ -433,6 +448,32 @@ export async function publishScheduledPostNow({
       post_id: post.id,
       timestamp: new Date().toISOString(),
     };
+  }
+
+  // Re-check latest persisted state in Supabase to reduce cross-instance double-publish races
+  if (supabase) {
+    try {
+      const { data: latest } = await supabase
+        .from('agent_scheduled_posts')
+        .select('status, platform_responses, published_at')
+        .eq('id', post.id)
+        .maybeSingle();
+      if (latest?.status === 'published') {
+        return {
+          ok: true,
+          already_published: true,
+          post_id: post.id,
+          status: 'published',
+          published_at: latest.published_at || post.published_at,
+          platform_responses: latest.platform_responses || post.platform_responses || {},
+        };
+      }
+      if (latest?.platform_responses && typeof latest.platform_responses === 'object') {
+        post = { ...post, platform_responses: { ...(post.platform_responses || {}), ...latest.platform_responses } };
+      }
+    } catch {
+      // continue with loaded post if column/table missing
+    }
   }
 
   activePublishLocks.add(post.id);
@@ -487,8 +528,8 @@ export async function publishScheduledPostNow({
       status: allSucceeded ? 'executed' : 'error',
       summary: allSucceeded
         ? `Published "${post.title}" to ${(post.platforms || []).join(', ')}`
-        : `Publishing "${post.title}" failed: ${errors.join(' | ')}`,
-      requestMeta: { postId: post.id, platformResponses: responses },
+        : `Publishing "${post.title}" failed: ${redactTokenInUrl(errors.join(' | '))}`,
+      requestMeta: { postId: post.id, platformResponses: redactDeep(responses) },
     });
 
     return {

@@ -50,13 +50,16 @@ async function resolveRequestContext(req, res, next) {
   return next();
 }
 
-// Public-tokenized private asset endpoint (no bearer required when signed ?token= matches)
+// Public-tokenized private asset endpoint (no bearer required when ?token= matches; timing-safe compare)
 router.get('/assets/:id', async (req, res) => {
   try {
     const asset = await agentStore.getPrivateAsset(req.params.id);
     if (!asset) return res.status(404).json({ ok: false, error: 'Asset not found' });
     const suppliedToken = String(req.query.token || '');
-    if (!suppliedToken || suppliedToken !== asset.accessToken) {
+    const expectedToken = String(asset.accessToken || '');
+    const a = Buffer.from(suppliedToken, 'utf8');
+    const b = Buffer.from(expectedToken, 'utf8');
+    if (!suppliedToken || !expectedToken || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       return res.status(403).json({ ok: false, error: 'Invalid or missing private asset token' });
     }
     const buf = Buffer.from(asset.base64Data, 'base64');

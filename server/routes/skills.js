@@ -94,10 +94,17 @@ router.post('/approvals/:taskId', async (req, res) => {
       return res.status(400).json({ error: 'Decision must be approve or reject' });
     }
     const nextStatus = decision === 'approve' ? 'Completed' : 'Failed';
-    const nextVerdict = decision === 'approve' ? 'Approved by Client' : 'Rejected by Client';
+    const nextVerdict = decision === 'approve' ? 'Approved' : 'Revision Requested';
+    const decisionTag = decision === 'approve' ? '[Approved by Client]' : '[Rejected by Client]';
+    const { data: existingTask } = await supabase
+      .from('ai_agent_tasks')
+      .select('notes')
+      .eq('id', req.params.taskId)
+      .maybeSingle();
+    const mergedNotes = [existingTask?.notes, decisionTag].filter(Boolean).join(' ');
     const { data, error } = await supabase
       .from('ai_agent_tasks')
-      .update({ status: nextStatus, review_verdict: nextVerdict })
+      .update({ status: nextStatus, review_verdict: nextVerdict, notes: mergedNotes })
       .eq('id', req.params.taskId)
       .select('*')
       .single();
