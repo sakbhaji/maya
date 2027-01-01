@@ -137,6 +137,17 @@ export function BookingsView({ onDataMutated, onAskAI }) {
             </div>
             <div className="text-[11px] text-zinc-300 tabular-nums">
               {attribution.totals?.leads || 0} enquiries → <strong>{attribution.totals?.bookings || 0} bookings</strong> ({attribution.totals?.conversionPct || 0}%) · Revenue: <strong>${Number(attribution.totals?.revenueCad || 0).toFixed(2)}</strong> · Profit: <strong>${Number(attribution.totals?.profitCad || 0).toFixed(2)}</strong>
+              {attribution.ads?.spendCad > 0 && (
+                <>
+                  {' '}· 30d Ad Spend: <strong>${Number(attribution.ads.spendCad).toFixed(2)}</strong>
+                  {attribution.ads.costPerBooking != null && (
+                    <> · Cost/Booking: <strong>${Number(attribution.ads.costPerBooking).toFixed(2)}</strong></>
+                  )}
+                  {attribution.ads.roas != null && (
+                    <> · ROAS: <strong className="text-emerald-300">{attribution.ads.roas}x</strong></>
+                  )}
+                </>
+              )}
             </div>
           </div>
           {attribution.bySource?.length > 0 && (

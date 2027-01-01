@@ -11,6 +11,7 @@ import {
 import { supabase } from '../server/supabaseClient.js';
 import { runDueScheduledJobs } from '../server/services/agentScheduler.js';
 import { sendDailyOwnerReport } from '../server/services/dailyReportService.js';
+import { runAutomatedCustomerReminders } from '../server/services/reminderRunner.js';
 
 /**
  * Daily 6:00 AM Business Report (Client Timezone: America/Toronto — auto-adjusts for DST)
@@ -300,6 +301,34 @@ export const dailyOwnerReport8am = schedules.task({
       ok: result?.ok,
       toPhone: result?.toPhone,
       status: result?.status,
+    });
+    return result;
+  },
+});
+
+/**
+ * Daily 9:00 AM Edmonton Customer Reminders (Payments, T-48h Flights, T-48h Visa Appointments)
+ * Strictly sends ONLY approved Meta UTILITY templates and deduplicates within 72h.
+ */
+export const dailyCustomerReminders9am = schedules.task({
+  id: 'daily-customer-reminders-9am',
+  cron: {
+    pattern: '0 9 * * *',
+    timezone: 'America/Edmonton',
+  },
+  maxDuration: 120,
+  retry: {
+    maxAttempts: 2,
+    minTimeoutInMs: 3000,
+    maxTimeoutInMs: 12000,
+    factor: 2,
+  },
+  run: async (payload) => {
+    const result = await runAutomatedCustomerReminders({ dryRun: false, daysAhead: 2 });
+    logger.info('Daily 9 AM customer reminders finished', {
+      scheduledAt: payload.timestamp,
+      counts: result?.counts,
+      approvedTemplates: result?.approvedTemplates,
     });
     return result;
   },

@@ -4,6 +4,7 @@ import { isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp.js';
 import { createWhatsAppTemplate, listWhatsAppTemplates } from '../services/whatsappMetaService.js';
+import { runAutomatedCustomerReminders } from '../services/reminderRunner.js';
 
 const router = express.Router();
 
@@ -276,6 +277,20 @@ router.post('/templates/submit-recommended', async (req, res) => {
       ok: results.every((r) => r.ok),
       results,
     });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/visas/reminders/run-auto — Run (or dry-run) automated 24/7 UTILITY template reminders
+router.post('/reminders/run-auto', async (req, res) => {
+  try {
+    const { dryRun = true, daysAhead = 2 } = req.body || {};
+    const result = await runAutomatedCustomerReminders({
+      dryRun: Boolean(dryRun),
+      daysAhead: Number(daysAhead) || 2,
+    });
+    return res.json(result);
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }

@@ -72,6 +72,26 @@ const CHANNEL_META = {
 
 const STATUS_OPTIONS = ['New', 'Contacted', 'Quoted', 'Converted', 'Lost'];
 
+const QUICK_REPLIES = [
+  { label: 'Ask Dates & Pax', text: 'Please share your exact travel dates, passenger count, and flexible date preference so we can share the best available fares right away! ✈️' },
+  { label: 'Passport & Visa Docs', text: 'To proceed with your booking, please share clear front & back photos of each passenger passport along with valid visa details. 🙏' },
+  { label: 'Payment Reminder', text: 'Friendly reminder from Guruji Travel: once you send your Interac e-Transfer / payment confirmation, we will lock and issue your ticket right away. 😊' },
+  { label: 'Quote Follow-Up', text: 'Hi! Just checking in on the travel options we shared earlier — fares can change quickly, so let us know which option you prefer and we will hold it for you! ✈️' },
+];
+
+function getWaWindowStatus(messages = []) {
+  const lastIn = [...messages]
+    .filter((m) => m.direction === 'in' && m.channel === 'whatsapp' && m.timestamp)
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
+  if (!lastIn) return { open: false, label: '24h Closed · Use Template' };
+  const elapsedMs = Date.now() - new Date(lastIn.timestamp).getTime();
+  const remainHrs = Math.floor((24 * 3600000 - elapsedMs) / 3600000);
+  if (elapsedMs < 24 * 3600000) {
+    return { open: true, label: `24h Open · ${Math.max(1, remainHrs)}h left` };
+  }
+  return { open: false, label: '24h Closed · Use Template' };
+}
+
 export function InboxView({ onDataMutated, onAskAI }) {
   const [conversations, setConversations] = useState([]);
   const [counts, setCounts] = useState({ all: 0, whatsapp: 0, instagram: 0, facebook: 0 });
@@ -356,6 +376,20 @@ export function InboxView({ onDataMutated, onAskAI }) {
                     >
                       {(CHANNEL_META[selected.channel] || CHANNEL_META.whatsapp).label}
                     </span>
+                    {selected.channel === 'whatsapp' && (() => {
+                      const win = getWaWindowStatus(selected.messages || []);
+                      return (
+                        <span
+                          className={`text-[10px] font-medium px-2 py-0.5 rounded-md ${
+                            win.open
+                              ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                              : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {win.label}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="text-[11.5px] text-[var(--text-muted)] mt-0.5 truncate">
                     {[selected.route, selected.travelMonth, selected.phone].filter(Boolean).join(' · ') ||
@@ -426,6 +460,19 @@ export function InboxView({ onDataMutated, onAskAI }) {
                 onSubmit={handleSendReply}
                 className="p-3.5 border-t border-[var(--border-hairline)] bg-[var(--bg-sidebar)] space-y-2"
               >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10.5px] text-[var(--text-muted)]">Quick:</span>
+                  {QUICK_REPLIES.map((qr) => (
+                    <button
+                      key={qr.label}
+                      type="button"
+                      onClick={() => setReplyText(qr.text)}
+                      className="px-2 py-0.5 rounded-md text-[10.5px] font-medium border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition"
+                    >
+                      {qr.label}
+                    </button>
+                  ))}
+                </div>
                 <div className="flex items-center justify-between gap-2 text-[11.5px]">
                   <div className="flex items-center gap-1.5">
                     <span className="text-[var(--text-muted)]">Reply via:</span>
