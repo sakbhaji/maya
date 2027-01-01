@@ -325,6 +325,7 @@ async function loadWhatsAppHistory(phoneDigits, limit = 10) {
       .map((m) => ({
         role: m.direction === 'Outbound' ? 'assistant' : 'user',
         content: String(m.message_text).trim(),
+        created_at: m.created_at || null,
       }));
   } catch {
     return [];
@@ -642,6 +643,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             interactiveReplyId,
             interactiveTitle,
             isFirstInbound: history.length === 0,
+            history,
           });
           if (flowTurn.handled && flowTurn.outbound) {
             const out = flowTurn.outbound;

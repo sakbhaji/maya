@@ -344,11 +344,105 @@ export function buildWhatsAppFlowMessage(nodeKey) {
   return null;
 }
 
+function hydrateSessionFromHistory(history = [], now = Date.now()) {
+  if (!Array.isArray(history) || history.length === 0) return null;
+
+  // Check freshness of the latest message in history (45 min TTL)
+  const lastMsg = history[history.length - 1];
+  if (lastMsg?.created_at) {
+    const lastMs = Date.parse(lastMsg.created_at);
+    if (!Number.isNaN(lastMs) && now - lastMs > FLOW_SESSION_TTL_MS) return null;
+  }
+
+  // Find the most recent flow boundary (closing or main_menu)
+  let startIdx = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const m = history[i];
+    if (m.role !== 'assistant') continue;
+    const content = String(m.content || '').trim();
+    if (content === GURUJI_FLOW_NODES.closing.config.text) {
+      return null;
+    }
+    if (content.startsWith('[Flow List: main_menu]')) {
+      startIdx = i;
+      break;
+    }
+  }
+
+  let nodeKey = null;
+  let serviceInterest = null;
+  let selectedOption = null;
+  const vars = {};
+
+  const matchNodeFromAssistantText = (txt, currentService) => {
+    const clean = String(txt || '').trim();
+    const listMatch = clean.match(/^\[Flow List:\s*([a-z0-9_]+)\]/i);
+    if (listMatch && GURUJI_FLOW_NODES[listMatch[1]]) return listMatch[1];
+    const btnMatch = clean.match(/^\[Flow Buttons:\s*([a-z0-9_]+)\]/i);
+    if (btnMatch && GURUJI_FLOW_NODES[btnMatch[1]]) return btnMatch[1];
+    if (clean === 'Flying from and to?') return 'flight_route';
+    if (clean === 'Travel dates?') return 'flight_dates';
+    if (clean === 'Where would you like to go?') return 'tour_where';
+    if (clean === 'When are you planning to travel?') return 'tour_when';
+    if (clean === 'How many people?') {
+      return currentService === 'Holiday Package' ? 'tour_people' : 'flight_people';
+    }
+    if (clean === 'Which country are you applying from?') return 'visa_from';
+    if (clean === 'Which country are you visiting?') return 'visa_to';
+    if (clean === 'Please share your booking details.') return 'existing_details';
+    if (clean === GURUJI_FLOW_NODES.closing.config.text) return 'done';
+    return null;
+  };
+
+  for (let i = startIdx; i < history.length; i++) {
+    const m = history[i];
+    const content = String(m.content || '').trim();
+    if (!content) continue;
+
+    if (m.role === 'assistant') {
+      const detected = matchNodeFromAssistantText(content, serviceInterest);
+      if (detected === 'done') return null;
+      if (detected) {
+        nodeKey = detected;
+        if (detected.startsWith('flight_')) serviceInterest = 'Flight';
+        else if (detected.startsWith('tour_')) serviceInterest = 'Holiday Package';
+        else if (detected.startsWith('visa_')) serviceInterest = 'Visa';
+        else if (detected.startsWith('existing_')) serviceInterest = 'Existing Booking';
+      }
+    } else if (m.role === 'user') {
+      if (nodeKey === 'main_menu') {
+        vars.service = content;
+        selectedOption = content;
+        if (/flight/i.test(content)) serviceInterest = 'Flight';
+        else if (/tour|package/i.test(content)) serviceInterest = 'Holiday Package';
+        else if (/visa/i.test(content)) serviceInterest = 'Visa';
+        else if (/existing|booking/i.test(content)) serviceInterest = 'Existing Booking';
+      } else if (nodeKey && ['flight_trip_type', 'visa_type', 'existing_type'].includes(nodeKey)) {
+        vars.selection = content;
+        selectedOption = content;
+      } else if (nodeKey && GURUJI_FLOW_NODES[nodeKey]?.node_type === 'collect_input') {
+        const varKey = GURUJI_FLOW_NODES[nodeKey].config.var_key;
+        vars[varKey] = content;
+      }
+    }
+  }
+
+  if (!nodeKey || nodeKey === 'done') return null;
+  return {
+    nodeKey,
+    vars,
+    selectedOption,
+    serviceInterest,
+    updatedAt: now,
+  };
+}
+
 export function processWhatsAppFlowTurn({
   phoneDigits,
   textBody = '',
   interactiveReplyId = '',
   interactiveTitle = '',
+  history = [],
 } = {}) {
   if (!flowEnabled) return { handled: false };
   const phoneKey = normalizePhoneKey(phoneDigits);
@@ -359,6 +453,11 @@ export function processWhatsAppFlowTurn({
   if (session && now - session.updatedAt > FLOW_SESSION_TTL_MS) {
     activeSessions.delete(phoneKey);
     session = null;
+  }
+  // Serverless-safe hydration: reconstruct session from Supabase whatsapp_messages history on cold containers
+  if (!session && Array.isArray(history) && history.length > 0) {
+    session = hydrateSessionFromHistory(history, now);
+    if (session) activeSessions.set(phoneKey, session);
   }
 
   const cleanText = String(textBody || '').trim();
