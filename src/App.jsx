@@ -181,6 +181,7 @@ export default function App() {
                 loading={loadingDash}
                 onAskAI={handleAskAI}
                 onNavigate={setActiveTab}
+                onBuildQuote={handleBuildQuoteForLead}
               />
             )}
             {activeTab === 'inbox' && (
