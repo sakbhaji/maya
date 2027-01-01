@@ -8,6 +8,7 @@ import mcpRoutes, {
   buildOAuthServerMetadata,
 } from '../server/routes/mcp.js';
 import jarvisRoutes from '../server/routes/jarvisIntegration.js';
+import whatsappRoutes from '../server/routes/whatsapp.js';
 import { authRouter, requireApiAuth } from '../server/middleware/authGuard.js';
 import { agentStore, DEFAULT_CLIENT_ID } from '../server/services/agentStore.js';
 import { createAgentCredential } from '../server/services/agentAuth.js';
@@ -29,6 +30,7 @@ function createTestApp() {
   );
   app.use('/api/auth', authRouter);
   app.use(requireApiAuth);
+  app.use('/api/whatsapp', whatsappRoutes);
   app.use('/api/mcp', mcpRoutes);
   app.use('/api/jarvis', jarvisRoutes);
   return app;
@@ -816,7 +818,265 @@ async function run() {
       assert.equal(canc.json.result.structuredContent.status, 'cancelled');
     });
 
-    // 15. Audit Log Verification
+    // 15. WhatsApp Media Upload, Caption Delivery, Webhooks, Failed Sends, 24h Window & Duplicate Prevention
+    await step('send_whatsapp_media uploads private asset bytes to Meta /media, prevents duplicates, tracks delivery webhooks, enforces 24h window, and isolates DB errors', async () => {
+      const samplePngBase64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const uploadRes = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 50,
+          method: 'tools/call',
+          params: {
+            name: 'upload_private_asset',
+            arguments: {
+              filename: 'e2e_test_poster.png',
+              mime_type: 'image/png',
+              base64_data: samplePngBase64,
+            },
+          },
+        },
+      });
+      assert.equal(uploadRes.status, 200);
+      const assetId = uploadRes.json.result.structuredContent.asset.assetId;
+      assert.ok(assetId.startsWith('ast_'));
+
+      const testRecipientOpen = '+15550001234';
+      const testRecipientClosed = '+15550005678';
+
+      await recordIncomingWebhookEvent({
+        channel: 'whatsapp',
+        eventType: 'text',
+        eventId: 'wamid.e2e_window_open',
+        conversationId: 'wa:5550001234',
+        phone: testRecipientOpen,
+        senderName: 'Test Open Window',
+        text: 'Hello MAYA',
+        timestamp: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      });
+      await recordIncomingWebhookEvent({
+        channel: 'whatsapp',
+        eventType: 'text',
+        eventId: 'wamid.e2e_window_closed',
+        conversationId: 'wa:5550005678',
+        phone: testRecipientClosed,
+        senderName: 'Test Closed Window',
+        text: 'Old inquiry',
+        timestamp: new Date(Date.now() - 30 * 60 * 60 * 1000).toISOString(),
+      });
+
+      const origFetch = globalThis.fetch;
+      let mediaUploadCalls = 0;
+      let messageSendCalls = 0;
+      let lastMessagePayload = null;
+      let simulateMetaFailure = false;
+
+      globalThis.fetch = async (url, opts = {}) => {
+        const u = String(url);
+        if (u.includes('graph.facebook.com') && u.endsWith('/media')) {
+          mediaUploadCalls += 1;
+          return new Response(JSON.stringify({ id: 'meta_media_e2e_777' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (u.includes('graph.facebook.com') && u.endsWith('/messages')) {
+          messageSendCalls += 1;
+          lastMessagePayload = JSON.parse(opts.body || '{}');
+          if (simulateMetaFailure) {
+            return new Response(
+              JSON.stringify({ error: { message: 'Recipient phone number not in allowed list', code: 131030 } }),
+              { status: 400, headers: { 'content-type': 'application/json' } }
+            );
+          }
+          return new Response(
+            JSON.stringify({ messages: [{ id: `wamid.e2e_media_${messageSendCalls}` }] }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return origFetch(url, opts);
+      };
+
+      try {
+        const idemKey = `e2e_media_idem_${Date.now()}`;
+        const captionText = "Warm greetings from Guruji Travel! — MAYA, Guruji Travel's AI Business Assistant";
+
+        const send1 = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 51,
+            method: 'tools/call',
+            params: {
+              name: 'send_whatsapp_media',
+              arguments: {
+                phone: testRecipientOpen,
+                asset_id: assetId,
+                caption: captionText,
+                idempotency_key: idemKey,
+              },
+            },
+          },
+        });
+        assert.equal(send1.status, 200);
+        const r1 = send1.json.result.structuredContent;
+        assert.equal(r1.ok, true);
+        assert.equal(r1.provider_accepted, true);
+        assert.equal(r1.upload_method, 'meta_media_upload');
+        assert.equal(r1.media_id, 'meta_media_e2e_777');
+        assert.equal(r1.message_id, 'wamid.e2e_media_1');
+        assert.equal(r1.delivery_status, 'sent', 'Must never report delivered before Meta webhook confirms');
+        assert.equal(r1.delivery_confirmed, false);
+        assert.equal(r1.duplicate_prevented, false);
+        assert.equal(typeof r1.db_logged, 'boolean');
+        assert.equal(JSON.stringify(r1).includes('token='), false, 'Must never expose private asset tokens');
+        assert.equal(mediaUploadCalls, 1);
+        assert.equal(messageSendCalls, 1);
+        assert.equal(lastMessagePayload.type, 'image');
+        assert.equal(lastMessagePayload.image.id, 'meta_media_e2e_777');
+        assert.equal(lastMessagePayload.image.caption, captionText);
+
+        const send2 = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 52,
+            method: 'tools/call',
+            params: {
+              name: 'send_whatsapp_media',
+              arguments: {
+                phone: testRecipientOpen,
+                asset_id: assetId,
+                caption: captionText,
+                idempotency_key: idemKey,
+              },
+            },
+          },
+        });
+        assert.equal(send2.status, 200);
+        const r2 = send2.json.result.structuredContent;
+        assert.equal(r2.ok, true);
+        assert.equal(r2.duplicate_prevented, true);
+        assert.equal(r2.idempotent_replay, true);
+        assert.equal(r2.message_id, 'wamid.e2e_media_1');
+        assert.equal(messageSendCalls, 1, 'Duplicate retry must NOT call Meta /messages a second time');
+
+        const whDelivered = await reqJson(app, '/api/whatsapp/webhook', {
+          method: 'POST',
+          body: {
+            object: 'whatsapp_business_account',
+            entry: [{
+              changes: [{
+                value: {
+                  statuses: [{
+                    id: 'wamid.e2e_media_1',
+                    status: 'delivered',
+                    recipient_id: '15550001234',
+                    timestamp: String(Math.floor(Date.now() / 1000)),
+                  }],
+                },
+              }],
+            }],
+          },
+        });
+        assert.equal(whDelivered.status, 200);
+
+        const stAfter = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 53,
+            method: 'tools/call',
+            params: { name: 'get_message_delivery_status', arguments: { message_id: 'wamid.e2e_media_1' } },
+          },
+        });
+        assert.equal(stAfter.status, 200);
+        assert.equal(stAfter.json.result.structuredContent.delivery_status, 'delivered');
+
+        const blockedWindow = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 54,
+            method: 'tools/call',
+            params: {
+              name: 'send_whatsapp_media',
+              arguments: {
+                phone: testRecipientClosed,
+                asset_id: assetId,
+                caption: 'Should be blocked outside 24h window',
+              },
+            },
+          },
+        });
+        assert.equal(blockedWindow.status, 200);
+        assert.equal(blockedWindow.json.result.structuredContent.ok, false);
+        assert.equal(blockedWindow.json.result.structuredContent.code, 'WHATSAPP_WINDOW_CLOSED');
+        assert.equal(messageSendCalls, 1);
+
+        const templateSend = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 55,
+            method: 'tools/call',
+            params: {
+              name: 'send_whatsapp_media',
+              arguments: {
+                phone: testRecipientClosed,
+                asset_id: assetId,
+                template_name: 'guruji_festive_poster_v1',
+                template_params: ['Pankaj Ji'],
+                idempotency_key: `e2e_tpl_${Date.now()}`,
+              },
+            },
+          },
+        });
+        assert.equal(templateSend.status, 200);
+        assert.equal(templateSend.json.result.structuredContent.ok, true);
+        assert.equal(templateSend.json.result.structuredContent.provider_accepted, true);
+        assert.equal(templateSend.json.result.structuredContent.template_name, 'guruji_festive_poster_v1');
+        assert.equal(lastMessagePayload.type, 'template');
+        assert.equal(messageSendCalls, 2);
+
+        simulateMetaFailure = true;
+        const failSend = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 56,
+            method: 'tools/call',
+            params: {
+              name: 'send_whatsapp_media',
+              arguments: {
+                phone: testRecipientOpen,
+                asset_id: assetId,
+                caption: 'Expected failure test',
+                idempotency_key: `e2e_fail_${Date.now()}`,
+              },
+            },
+          },
+        });
+        assert.equal(failSend.status, 200);
+        const rf = failSend.json.result.structuredContent;
+        assert.equal(rf.ok, false);
+        assert.equal(rf.provider_accepted, false);
+        assert.equal(rf.code, 'PROVIDER_REJECTED');
+        assert.equal(rf.delivery_status, 'failed');
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    });
+
+    // 16. Audit Log Verification
     await step('Audit log captures executed and denied tool calls without exposing secrets', async () => {
       const auditRes = await reqJson(app, '/api/jarvis/audit?limit=40', { headers: ownerCookieHeader });
       assert.equal(auditRes.status, 200);

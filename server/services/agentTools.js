@@ -3,14 +3,25 @@ import { db, supabase } from '../supabaseClient.js';
 import { getCommandCentreData } from './commandCentre.js';
 import { agentStore, DEFAULT_CLIENT_ID } from './agentStore.js';
 import { hasScope } from './agentAuth.js';
-import { generateMarketingPoster, getStoredPosterById, sendWhatsAppImagePreview } from './posterStudio.js';
+import {
+  generateMarketingPoster,
+  getStoredPosterById,
+  sendWhatsAppImagePreview,
+  sendWhatsAppMediaById,
+  sendWhatsAppMediaTemplate,
+  uploadWhatsAppMediaBytes,
+} from './posterStudio.js';
 import { sendWhatsAppText } from '../routes/whatsapp.js';
 import { cancelPendingLeadFollowups, computeNextRunIso, executeScheduledJob } from './agentScheduler.js';
 import {
+  checkWhatsApp24hWindow,
   claimReplySlot,
+  computeWhatsAppIdempotencyKey,
   fetchStoredFlightQuote,
+  getIdempotentWhatsAppSend,
   getMessageDeliveryStatus,
   listRecentWebhookEvents,
+  recordIdempotentWhatsAppSend,
   recordMessageDeliveryStatus,
   searchAndStoreLiveFlights,
 } from './replyCoordinator.js';
@@ -391,7 +402,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     name: 'send_whatsapp_media',
     scope: 'write',
     description:
-      'Send a stored poster or uploaded image asset directly via WhatsApp Cloud API. Accepts asset_id (from upload_private_asset, generate_and_store_poster_asset, or Creative Studio draft id) or a direct HTTPS image_url.',
+      'Upload private poster/asset bytes directly to Meta WhatsApp Cloud API (/media) and send the resulting media_id with caption. Respects the 24-hour messaging window (supports approved media templates via template_name), prevents duplicates via idempotency_key, separates provider acceptance from DB logging errors, and never reports delivered until confirmed by Meta webhook.',
     inputSchema: {
       type: 'object',
       required: ['phone'],
@@ -402,7 +413,7 @@ export const AGENT_TOOL_DEFINITIONS = [
         },
         asset_id: {
           type: 'string',
-          description: 'Asset ID (ast_...), Poster ID (gtp_...), or Creative Studio draft ID',
+          description: 'Private Asset ID (ast_...), Poster ID (gtp_...), or Creative Studio draft ID (resolved to image bytes and uploaded to Meta)',
         },
         image_url: {
           type: 'string',
@@ -410,7 +421,25 @@ export const AGENT_TOOL_DEFINITIONS = [
         },
         caption: {
           type: 'string',
-          description: 'Optional WhatsApp image caption (max 1000 chars)',
+          description: 'Optional WhatsApp image caption (max 1024 chars)',
+        },
+        idempotency_key: {
+          type: 'string',
+          description: 'Optional caller-supplied idempotency key to guarantee retries never send duplicate WhatsApp messages',
+        },
+        template_name: {
+          type: 'string',
+          description: 'Optional approved Meta WhatsApp media template name (required when sending outside the 24-hour customer service window)',
+        },
+        language: {
+          type: 'string',
+          default: 'en_US',
+          description: 'Language code for approved media template (default en_US)',
+        },
+        template_params: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional body text parameters when sending an approved media template',
         },
       },
       additionalProperties: false,
@@ -420,7 +449,7 @@ export const AGENT_TOOL_DEFINITIONS = [
     name: 'send_whatsapp_text',
     scope: 'write',
     description:
-      'Send a direct WhatsApp text message (e.g. flight quotes, owner alerts, or replies) via WhatsApp Cloud API. Checks cross-agent reply lock to prevent duplicate replies with Gemini and returns message_id + delivery_status.',
+      'Send a direct WhatsApp text message (e.g. flight quotes, owner alerts, or replies) via WhatsApp Cloud API. Checks cross-agent reply lock and idempotency_key to prevent duplicate sends, separates provider acceptance from DB logging errors, and returns message_id + delivery_status.',
     inputSchema: {
       type: 'object',
       required: ['phone', 'message'],
@@ -432,6 +461,10 @@ export const AGENT_TOOL_DEFINITIONS = [
         message: {
           type: 'string',
           description: 'Text message body (max 4000 chars)',
+        },
+        idempotency_key: {
+          type: 'string',
+          description: 'Optional idempotency key to prevent duplicate sends on retry',
         },
         force_send: {
           type: 'boolean',
@@ -458,6 +491,9 @@ export const AGENT_TOOL_DEFINITIONS = [
         message: {
           type: 'string',
           description: 'Text message body (max 4000 chars)',
+        },
+        idempotency_key: {
+          type: 'string',
         },
         force_send: {
           type: 'boolean',
@@ -1326,98 +1362,285 @@ export async function invokeAgentTool({
       }
       case 'send_whatsapp_media': {
         const phone = String(args.phone || '').trim();
-        if (!phone) {
+        const cleanDigits = phone.replace(/[^\d]/g, '');
+        if (!cleanDigits || cleanDigits.length < 10) {
           throw Object.assign(new Error('Recipient phone number with country code is required.'), { statusCode: 400 });
         }
-        const rawBase = String(config.publicBaseUrl || '').replace(/\/+$/, '');
-        let resolvedUrl = String(args.image_url || '').trim();
-        let resolvedCaption = String(args.caption || '').trim();
+        const cleanRecipient = `+${cleanDigits}`;
         const assetId = String(args.asset_id || '').trim();
+        const templateName = String(args.template_name || '').trim();
+        const templateLang = String(args.language || 'en_US').trim();
+        const templateParams = Array.isArray(args.template_params) ? args.template_params : [];
+        let resolvedCaption = String(args.caption || '').trim();
+        let resolvedExternalUrl = String(args.image_url || '').trim();
 
-        if (!resolvedUrl && assetId) {
-          // 1. Check private asset storage (ast_...)
-          const priv = await agentStore.getPrivateAsset(assetId);
-          if (priv && priv.client_id === clientId) {
-            resolvedUrl = `${rawBase}/api/jarvis/assets/${priv.assetId}?token=${priv.accessToken}`;
-          }
-          // 2. Check Poster Studio storage (gtp_...)
-          if (!resolvedUrl) {
-            const poster = await getStoredPosterById(assetId);
-            if (poster) {
-              resolvedUrl = `${rawBase}/api/posters/${poster.posterId}.${poster.ext || 'png'}`;
-              if (!resolvedCaption && poster.caption) resolvedCaption = poster.caption;
+        const idempotencyKey = computeWhatsAppIdempotencyKey({
+          clientId,
+          phone: cleanRecipient,
+          assetId,
+          imageUrl: resolvedExternalUrl,
+          caption: resolvedCaption,
+          templateName,
+          explicitKey: args.idempotency_key,
+        });
+
+        // 1. Idempotency check: prevent duplicate WhatsApp sends on retries
+        const priorSend = getIdempotentWhatsAppSend(idempotencyKey);
+        if (priorSend) {
+          let currentStatus = priorSend.delivery_status || 'sent';
+          if (priorSend.message_id) {
+            const reconciled = await getMessageDeliveryStatus(priorSend.message_id).catch(() => null);
+            if (reconciled?.ok && reconciled.delivery_status) {
+              currentStatus = reconciled.delivery_status;
             }
           }
-          // 3. Check Creative Studio drafts by draft.id or draft.asset_id
-          if (!resolvedUrl) {
+          result = {
+            ...priorSend,
+            delivery_status: currentStatus,
+            delivery_confirmed: ['delivered', 'read'].includes(currentStatus),
+            duplicate_prevented: true,
+            idempotent_replay: true,
+            timestamp: new Date().toISOString(),
+          };
+          break;
+        }
+
+        // 2. Respect WhatsApp 24-hour customer service window (never bypass API restrictions)
+        const windowCheck = await checkWhatsApp24hWindow(cleanRecipient);
+        if (!templateName && windowCheck.known && !windowCheck.window_open) {
+          result = {
+            ok: false,
+            sent: false,
+            provider_accepted: false,
+            code: 'WHATSAPP_WINDOW_CLOSED',
+            error:
+              'WhatsApp 24-hour customer service window is closed for this recipient. Provide an approved media template_name (with image header) or wait for the recipient to message first.',
+            recipient: cleanRecipient,
+            toPhone: cleanRecipient,
+            asset_id: assetId || null,
+            delivery_status: 'blocked_window_closed',
+            delivery_confirmed: false,
+            window_status: windowCheck,
+            db_logged: false,
+            db_error: null,
+            idempotency_key: idempotencyKey,
+            duplicate_prevented: false,
+            timestamp: new Date().toISOString(),
+          };
+          break;
+        }
+
+        // 3. Resolve private asset_id / poster_id / draft_id to raw image bytes (never exposing private URLs or tokens)
+        let imageBuffer = null;
+        let imageMime = 'image/png';
+        let imageFilename = 'poster.png';
+        let uploadMethod = 'external_https_link';
+
+        const tryResolveBytesById = async (candidateId) => {
+          const cid = String(candidateId || '').trim();
+          if (!cid) return false;
+          const priv = await agentStore.getPrivateAsset(cid);
+          if (priv && priv.client_id === clientId && priv.base64Data) {
+            imageBuffer = Buffer.from(priv.base64Data, 'base64');
+            imageMime = priv.mimeType || 'image/png';
+            imageFilename = priv.filename || `${priv.assetId}.png`;
+            return true;
+          }
+          const poster = await getStoredPosterById(cid);
+          if (poster?.base64Data) {
+            imageBuffer = Buffer.from(poster.base64Data, 'base64');
+            imageMime = poster.mimeType || 'image/png';
+            imageFilename = `${poster.posterId}.${poster.ext || 'png'}`;
+            if (!resolvedCaption && poster.caption) resolvedCaption = poster.caption;
+            return true;
+          }
+          return false;
+        };
+
+        if (assetId) {
+          const resolvedDirect = await tryResolveBytesById(assetId);
+          if (!resolvedDirect) {
             const drafts = await agentStore.listDrafts(clientId, 'all');
             const match = drafts.find((d) => d.id === assetId || d.asset_id === assetId);
-            if (match?.asset_url) {
-              resolvedUrl = match.asset_url.startsWith('http')
-                ? match.asset_url
-                : `${rawBase}${match.asset_url.startsWith('/') ? '' : '/'}${match.asset_url}`;
+            if (match) {
               if (!resolvedCaption && match.body) {
                 resolvedCaption = [match.body, match.hashtags].filter(Boolean).join('\n\n');
+              }
+              const resolvedDraftBytes = match.asset_id ? await tryResolveBytesById(match.asset_id) : false;
+              if (!resolvedDraftBytes && match.asset_url && /^https:\/\//i.test(match.asset_url) && !match.asset_url.includes('token=')) {
+                resolvedExternalUrl = match.asset_url;
               }
             }
           }
         }
 
-        if (!resolvedUrl || !/^https:\/\//i.test(resolvedUrl)) {
-          throw Object.assign(
-            new Error(
-              assetId
-                ? `Asset "${assetId}" could not be resolved to a public HTTPS image URL.`
-                : 'Either asset_id or a public HTTPS image_url is required.'
-            ),
-            { statusCode: 400 }
-          );
+        if (!imageBuffer && (!resolvedExternalUrl || !/^https:\/\//i.test(resolvedExternalUrl))) {
+          result = {
+            ok: false,
+            sent: false,
+            provider_accepted: false,
+            code: 'ASSET_NOT_FOUND',
+            error: assetId
+              ? `Asset "${assetId}" could not be resolved to valid image bytes for this client.`
+              : 'Either a valid asset_id or a public HTTPS image_url is required.',
+            recipient: cleanRecipient,
+            asset_id: assetId || null,
+            delivery_status: 'failed',
+            delivery_confirmed: false,
+            db_logged: false,
+            db_error: null,
+            idempotency_key: idempotencyKey,
+            duplicate_prevented: false,
+            timestamp: new Date().toISOString(),
+          };
+          break;
         }
 
-        const waRes = await sendWhatsAppImagePreview({
-          toPhone: phone,
-          imageUrl: resolvedUrl,
-          caption: resolvedCaption,
-        });
+        // 4. Upload raw bytes to Meta WhatsApp Cloud API (/media) whenever asset bytes are available
+        let uploadedMediaId = null;
+        if (imageBuffer) {
+          uploadMethod = 'meta_media_upload';
+          const uploadRes = await uploadWhatsAppMediaBytes({
+            buffer: imageBuffer,
+            mimeType: imageMime,
+            filename: imageFilename,
+          });
+          if (!uploadRes.ok) {
+            result = {
+              ok: false,
+              sent: false,
+              provider_accepted: false,
+              code: 'MEDIA_UPLOAD_FAILED',
+              error: `WhatsApp media upload failed: ${uploadRes.error}`,
+              error_code: uploadRes.errorCode || null,
+              http_status: uploadRes.httpStatus || 502,
+              recipient: cleanRecipient,
+              asset_id: assetId || null,
+              delivery_status: 'failed',
+              delivery_confirmed: false,
+              db_logged: false,
+              db_error: null,
+              idempotency_key: idempotencyKey,
+              duplicate_prevented: false,
+              timestamp: new Date().toISOString(),
+            };
+            break;
+          }
+          uploadedMediaId = uploadRes.mediaId;
+        }
+
+        // 5. Send via Meta WhatsApp Cloud API (media_id or approved media template)
+        let waRes;
+        if (templateName) {
+          waRes = await sendWhatsAppMediaTemplate({
+            toPhone: cleanRecipient,
+            templateName,
+            languageCode: templateLang,
+            mediaId: uploadedMediaId || '',
+            imageUrl: uploadedMediaId ? '' : resolvedExternalUrl,
+            bodyParams: templateParams,
+          });
+        } else if (uploadedMediaId) {
+          waRes = await sendWhatsAppMediaById({
+            toPhone: cleanRecipient,
+            mediaId: uploadedMediaId,
+            caption: resolvedCaption,
+          });
+        } else {
+          waRes = await sendWhatsAppImagePreview({
+            toPhone: cleanRecipient,
+            imageUrl: resolvedExternalUrl,
+            caption: resolvedCaption,
+          });
+        }
+
         if (!waRes.sent) {
-          throw Object.assign(new Error(`WhatsApp media send failed: ${waRes.reason || 'Unknown error'}`), {
-            statusCode: 502,
-          });
+          result = {
+            ok: false,
+            sent: false,
+            provider_accepted: false,
+            code: 'PROVIDER_REJECTED',
+            error: `WhatsApp media send failed: ${waRes.reason || 'Unknown error'}`,
+            error_code: waRes.errorCode || null,
+            http_status: waRes.httpStatus || 502,
+            recipient: cleanRecipient,
+            media_id: uploadedMediaId,
+            asset_id: assetId || null,
+            delivery_status: 'failed',
+            delivery_confirmed: false,
+            db_logged: false,
+            db_error: null,
+            idempotency_key: idempotencyKey,
+            duplicate_prevented: false,
+            timestamp: new Date().toISOString(),
+          };
+          break;
         }
 
-        if (supabase) {
-          await supabase
-            .from('whatsapp_messages')
-            .insert({
-              wa_message_id: waRes.messageId || null,
-              phone_number: waRes.toPhone || phone,
-              direction: 'Outbound',
-              message_text: `[Media: ${assetId || resolvedUrl}] ${resolvedCaption}`.trim().slice(0, 2000),
-              replied_by_maya: true,
-              delivery_status: 'Sent',
-            })
-            .catch(() => {});
-        }
-
-        if (waRes.messageId) {
+        // 6. Provider ACCEPTED — record 'sent' (never 'delivered' until Meta webhook confirms) and log to Supabase safely
+        const messageId = waRes.messageId || null;
+        const recipientPhone = waRes.toPhone || cleanRecipient;
+        if (messageId) {
           await recordMessageDeliveryStatus({
-            messageId: waRes.messageId,
+            messageId,
             status: 'sent',
-            phone: waRes.toPhone || phone,
+            phone: recipientPhone,
           });
+        }
+
+        let dbLogged = false;
+        let dbRecordId = null;
+        let dbError = null;
+        if (supabase) {
+          try {
+            const { data: insertedRow, error: insertError } = await supabase
+              .from('whatsapp_messages')
+              .insert({
+                wa_message_id: messageId,
+                phone_number: recipientPhone,
+                direction: 'Outbound',
+                message_text: `[Media: ${assetId || uploadedMediaId || 'image'}] ${resolvedCaption}`.trim().slice(0, 2000),
+                replied_by_maya: true,
+                delivery_status: 'Sent',
+              })
+              .select('id')
+              .maybeSingle();
+            if (insertError) {
+              dbError = insertError.message || 'Supabase insert returned an error';
+              console.error('[send_whatsapp_media] Provider accepted message, but DB log failed:', dbError);
+            } else {
+              dbLogged = true;
+              dbRecordId = insertedRow?.id || null;
+            }
+          } catch (err) {
+            dbError = err?.message || String(err);
+            console.error('[send_whatsapp_media] Provider accepted message, but DB log threw:', dbError);
+          }
         }
 
         result = {
           ok: true,
           sent: true,
-          record_id: waRes.messageId || assetId || null,
-          message_id: waRes.messageId,
+          provider_accepted: true,
+          record_id: messageId || dbRecordId || assetId || null,
+          message_id: messageId,
+          media_id: uploadedMediaId,
+          recipient: recipientPhone,
+          toPhone: recipientPhone,
           delivery_status: 'sent',
-          toPhone: waRes.toPhone || phone,
+          delivery_confirmed: false,
+          template_name: templateName || null,
+          upload_method: uploadMethod,
+          window_status: windowCheck,
+          db_logged: dbLogged,
+          db_record_id: dbRecordId,
+          db_error: dbError,
+          idempotency_key: idempotencyKey,
+          duplicate_prevented: false,
           asset_id: assetId || null,
-          image_url: resolvedUrl,
           timestamp: new Date().toISOString(),
         };
+        recordIdempotentWhatsAppSend(idempotencyKey, result);
         break;
       }
       case 'send_whatsapp_text':
@@ -1427,7 +1650,26 @@ export async function invokeAgentTool({
         if (!phone || !message) {
           throw Object.assign(new Error('Both phone and message are required.'), { statusCode: 400 });
         }
-        const digits = phone.replace(/\D/g, '').slice(-10);
+        const cleanDigits = phone.replace(/\D/g, '');
+        const cleanRecipient = cleanDigits ? `+${cleanDigits}` : phone;
+        const idempotencyKey = computeWhatsAppIdempotencyKey({
+          clientId,
+          phone: cleanRecipient,
+          message,
+          explicitKey: args.idempotency_key,
+        });
+        const priorSend = getIdempotentWhatsAppSend(idempotencyKey);
+        if (priorSend) {
+          result = {
+            ...priorSend,
+            duplicate_prevented: true,
+            idempotent_replay: true,
+            timestamp: new Date().toISOString(),
+          };
+          break;
+        }
+
+        const digits = cleanDigits.slice(-10);
         if (!args.force_send) {
           const slot = claimReplySlot({
             channel: 'whatsapp',
@@ -1438,6 +1680,7 @@ export async function invokeAgentTool({
             result = {
               ok: false,
               sent: false,
+              provider_accepted: false,
               skipped: true,
               reason: slot.reason,
               locked_by: slot.lockedBy,
@@ -1448,37 +1691,64 @@ export async function invokeAgentTool({
             break;
           }
         }
-        const sent = await sendWhatsAppText(phone, message);
+        const sent = await sendWhatsAppText(cleanRecipient, message);
         const messageId = sent?.messages?.[0]?.id || null;
         if (messageId) {
           await recordMessageDeliveryStatus({
             messageId,
             status: 'sent',
-            phone,
+            phone: cleanRecipient,
           });
         }
+
+        let dbLogged = false;
+        let dbRecordId = null;
+        let dbError = null;
         if (supabase) {
-          await supabase
-            .from('whatsapp_messages')
-            .insert({
-              wa_message_id: messageId,
-              phone_number: phone,
-              direction: 'Outbound',
-              message_text: message.slice(0, 4000),
-              replied_by_maya: true,
-              delivery_status: 'Sent',
-            })
-            .catch(() => {});
+          try {
+            const { data: insertedRow, error: insertError } = await supabase
+              .from('whatsapp_messages')
+              .insert({
+                wa_message_id: messageId,
+                phone_number: cleanRecipient,
+                direction: 'Outbound',
+                message_text: message.slice(0, 4000),
+                replied_by_maya: true,
+                delivery_status: 'Sent',
+              })
+              .select('id')
+              .maybeSingle();
+            if (insertError) {
+              dbError = insertError.message || 'Supabase insert returned an error';
+              console.error('[send_whatsapp_text] Provider accepted message, but DB log failed:', dbError);
+            } else {
+              dbLogged = true;
+              dbRecordId = insertedRow?.id || null;
+            }
+          } catch (err) {
+            dbError = err?.message || String(err);
+            console.error('[send_whatsapp_text] Provider accepted message, but DB log threw:', dbError);
+          }
         }
+
         result = {
           ok: true,
           sent: true,
-          record_id: messageId,
+          provider_accepted: true,
+          record_id: messageId || dbRecordId,
           message_id: messageId,
+          recipient: cleanRecipient,
+          phone: cleanRecipient,
           delivery_status: 'sent',
-          phone,
+          delivery_confirmed: false,
+          db_logged: dbLogged,
+          db_record_id: dbRecordId,
+          db_error: dbError,
+          idempotency_key: idempotencyKey,
+          duplicate_prevented: false,
           timestamp: new Date().toISOString(),
         };
+        recordIdempotentWhatsAppSend(idempotencyKey, result);
         break;
       }
       case 'request_ad_campaign_change': {

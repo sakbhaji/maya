@@ -385,15 +385,241 @@ async function generateWithOpenAIImage(prompt, aspectRatio = '4:5') {
   return { ok: false, error: data?.error?.message || `OpenAI HTTP ${res.status}` };
 }
 
-export async function sendWhatsAppImagePreview({ toPhone, imageUrl, caption = '' }) {
+const VALID_WA_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+
+export function detectImageMimeFromBuffer(buffer, fallbackMime = 'image/png') {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 4) return null;
+  // PNG: 89 50 4E 47
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'image/png';
+  }
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  const normalized = String(fallbackMime || '').toLowerCase().split(';')[0].trim();
+  if (VALID_WA_IMAGE_MIMES.has(normalized)) {
+    return normalized === 'image/jpg' ? 'image/jpeg' : normalized;
+  }
+  return null;
+}
+
+/**
+ * Upload raw image bytes directly to Meta WhatsApp Cloud API (/media) and return a Meta media_id.
+ * Prevents exposing private asset URLs or access tokens to external hosts.
+ */
+export async function uploadWhatsAppMediaBytes({
+  buffer,
+  mimeType = 'image/png',
+  filename = 'poster.png',
+  fetchFn = fetch,
+} = {}) {
   if (!isWhatsAppConfigured) {
-    return { sent: false, reason: 'WhatsApp Cloud API not configured' };
+    return { ok: false, error: 'WhatsApp Cloud API not configured', httpStatus: 503 };
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { ok: false, error: 'Asset resolved to empty image bytes.', httpStatus: 400 };
+  }
+  const detectedMime = detectImageMimeFromBuffer(buffer, mimeType);
+  if (!detectedMime) {
+    return { ok: false, error: 'Asset bytes are not a valid PNG, JPEG, or WebP image.', httpStatus: 400 };
+  }
+  const ext = detectedMime === 'image/jpeg' ? 'jpg' : detectedMime === 'image/webp' ? 'webp' : 'png';
+  const safeFilename = String(filename || `poster.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', detectedMime);
+  form.append('file', new Blob([buffer], { type: detectedMime }), safeFilename);
+
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/media`;
+
+  const res = await fetchFn(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.whatsappToken}`,
+    },
+    body: form,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.id) {
+    return {
+      ok: false,
+      error: data?.error?.message || `WhatsApp media upload failed (HTTP ${res.status})`,
+      errorCode: data?.error?.code || null,
+      httpStatus: res.status,
+    };
+  }
+
+  return {
+    ok: true,
+    mediaId: String(data.id),
+    mimeType: detectedMime,
+    sizeBytes: buffer.length,
+  };
+}
+
+/**
+ * Send a WhatsApp image message using an uploaded Meta media_id (never exposes private asset URLs).
+ */
+export async function sendWhatsAppMediaById({
+  toPhone,
+  mediaId,
+  caption = '',
+  fetchFn = fetch,
+} = {}) {
+  if (!isWhatsAppConfigured) {
+    return { sent: false, reason: 'WhatsApp Cloud API not configured', httpStatus: 503 };
+  }
+  const cleanTo = String(toPhone || '').replace(/[^\d]/g, '');
+  if (!cleanTo || cleanTo.length < 10) {
+    return { sent: false, reason: 'Invalid destination phone number', httpStatus: 400 };
+  }
+  if (!mediaId) {
+    return { sent: false, reason: 'Valid Meta media_id is required', httpStatus: 400 };
+  }
+
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+  const imagePayload = { id: String(mediaId) };
+  const cleanCaption = String(caption || '').trim().slice(0, 1024);
+  if (cleanCaption) imagePayload.caption = cleanCaption;
+
+  const res = await fetchFn(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.whatsappToken}`,
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: cleanTo,
+      type: 'image',
+      image: imagePayload,
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      sent: false,
+      reason: data?.error?.message || `HTTP ${res.status}`,
+      errorCode: data?.error?.code || null,
+      httpStatus: res.status,
+    };
+  }
+  return {
+    sent: true,
+    toPhone: `+${cleanTo}`,
+    messageId: data?.messages?.[0]?.id || null,
+    mediaId: String(mediaId),
+    deliveryStatus: 'sent',
+  };
+}
+
+/**
+ * Send an approved WhatsApp Media Template (image header via media_id or public https link + body params).
+ * Required when sending outside the 24-hour customer service window.
+ */
+export async function sendWhatsAppMediaTemplate({
+  toPhone,
+  templateName,
+  languageCode = 'en_US',
+  mediaId = '',
+  imageUrl = '',
+  bodyParams = [],
+  fetchFn = fetch,
+} = {}) {
+  if (!isWhatsAppConfigured) {
+    return { sent: false, reason: 'WhatsApp Cloud API not configured', httpStatus: 503 };
+  }
+  const cleanTo = String(toPhone || '').replace(/[^\d]/g, '');
+  if (!cleanTo || cleanTo.length < 10) {
+    return { sent: false, reason: 'Invalid destination phone number', httpStatus: 400 };
+  }
+  const cleanTemplate = String(templateName || '').trim();
+  if (!cleanTemplate) {
+    return { sent: false, reason: 'Approved template_name is required', httpStatus: 400 };
+  }
+
+  const components = [];
+  if (mediaId || imageUrl) {
+    components.push({
+      type: 'header',
+      parameters: [
+        {
+          type: 'image',
+          image: mediaId ? { id: String(mediaId) } : { link: String(imageUrl) },
+        },
+      ],
+    });
+  }
+  if (Array.isArray(bodyParams) && bodyParams.length > 0) {
+    components.push({
+      type: 'body',
+      parameters: bodyParams.map((val) => ({
+        type: 'text',
+        text: String(val ?? '').trim().slice(0, 1000) || '-',
+      })),
+    });
+  }
+
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+  const res = await fetchFn(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${config.whatsappToken}`,
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: cleanTo,
+      type: 'template',
+      template: {
+        name: cleanTemplate,
+        language: { code: String(languageCode || 'en_US').trim() },
+        ...(components.length > 0 ? { components } : {}),
+      },
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      sent: false,
+      reason: data?.error?.message || `HTTP ${res.status}`,
+      errorCode: data?.error?.code || null,
+      httpStatus: res.status,
+    };
+  }
+  return {
+    sent: true,
+    toPhone: `+${cleanTo}`,
+    messageId: data?.messages?.[0]?.id || null,
+    mediaId: mediaId || null,
+    templateName: cleanTemplate,
+    deliveryStatus: 'sent',
+  };
+}
+
+export async function sendWhatsAppImagePreview({ toPhone, imageUrl, caption = '', fetchFn = fetch }) {
+  if (!isWhatsAppConfigured) {
+    return { sent: false, reason: 'WhatsApp Cloud API not configured', httpStatus: 503 };
   }
   const cleanTo = String(toPhone || config.officeAlertWhatsAppNumber || '+17802632221').replace(/[^\d]/g, '');
   if (!cleanTo || cleanTo.length < 10) {
-    return { sent: false, reason: 'Invalid destination phone number' };
+    return { sent: false, reason: 'Invalid destination phone number', httpStatus: 400 };
   }
-  const res = await fetch(
+  const res = await fetchFn(
     `https://graph.facebook.com/${config.metaGraphApiVersion}/${config.whatsappPhoneNumberId}/messages`,
     {
       method: 'POST',
@@ -407,16 +633,26 @@ export async function sendWhatsAppImagePreview({ toPhone, imageUrl, caption = ''
         type: 'image',
         image: {
           link: imageUrl,
-          caption: caption.slice(0, 1000),
+          caption: caption.slice(0, 1024),
         },
       }),
     }
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    return { sent: false, reason: data?.error?.message || `HTTP ${res.status}` };
+    return {
+      sent: false,
+      reason: data?.error?.message || `HTTP ${res.status}`,
+      errorCode: data?.error?.code || null,
+      httpStatus: res.status,
+    };
   }
-  return { sent: true, toPhone: `+${cleanTo}`, messageId: data?.messages?.[0]?.id || null };
+  return {
+    sent: true,
+    toPhone: `+${cleanTo}`,
+    messageId: data?.messages?.[0]?.id || null,
+    deliveryStatus: 'sent',
+  };
 }
 
 export async function generateMarketingPoster({

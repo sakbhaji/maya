@@ -5,10 +5,159 @@ import { agentStore, DEFAULT_CLIENT_ID } from './agentStore.js';
 
 // In-memory coordination locks & caches (mirrored to Supabase/agentStore where applicable)
 const REPLY_LOCK_TTL_MS = 90 * 1000; // 90s cross-agent duplicate reply guard
+const IDEMPOTENCY_TTL_MS = 15 * 60 * 1000; // 15m duplicate send prevention window
+const WA_SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000; // Meta WhatsApp 24-hour customer service window
 const replyLocks = new Map();
+const idempotentWhatsAppSends = new Map();
 const deliveryStatusCache = new Map();
 const incomingEventsBuffer = [];
 const flightQuotesStore = new Map();
+
+function pruneIdempotentSends() {
+  const now = Date.now();
+  for (const [k, v] of idempotentWhatsAppSends.entries()) {
+    if (now - v.ts > IDEMPOTENCY_TTL_MS) idempotentWhatsAppSends.delete(k);
+  }
+}
+
+export function computeWhatsAppIdempotencyKey({
+  clientId = DEFAULT_CLIENT_ID,
+  phone = '',
+  assetId = '',
+  imageUrl = '',
+  caption = '',
+  templateName = '',
+  message = '',
+  explicitKey = '',
+} = {}) {
+  const cleanExplicit = String(explicitKey || '').trim();
+  const cleanDigits = String(phone || '').replace(/\D/g, '');
+  if (cleanExplicit) {
+    return `idem:${clientId}:${cleanDigits}:${cleanExplicit.slice(0, 120)}`;
+  }
+  const digest = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        clientId,
+        phone: cleanDigits,
+        assetId: String(assetId || '').trim(),
+        imageUrl: String(imageUrl || '').trim(),
+        caption: String(caption || '').trim(),
+        templateName: String(templateName || '').trim(),
+        message: String(message || '').trim(),
+      })
+    )
+    .digest('hex')
+    .slice(0, 24);
+  return `idem:${clientId}:${cleanDigits}:${digest}`;
+}
+
+export function getIdempotentWhatsAppSend(key) {
+  if (!key) return null;
+  pruneIdempotentSends();
+  const existing = idempotentWhatsAppSends.get(key);
+  if (!existing) return null;
+  return existing.result;
+}
+
+export function recordIdempotentWhatsAppSend(key, result) {
+  if (!key || !result) return;
+  pruneIdempotentSends();
+  idempotentWhatsAppSends.set(key, { ts: Date.now(), result });
+  if (idempotentWhatsAppSends.size > 1000) {
+    const oldest = idempotentWhatsAppSends.keys().next().value;
+    idempotentWhatsAppSends.delete(oldest);
+  }
+}
+
+/**
+ * Checks whether a WhatsApp recipient is currently inside Meta's 24-hour customer service window
+ * based on the most recent inbound WhatsApp message from that recipient.
+ */
+export async function checkWhatsApp24hWindow(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const tail10 = digits.slice(-10);
+  if (!tail10 || tail10.length < 7) {
+    return {
+      known: false,
+      window_open: false,
+      last_inbound_at: null,
+      hours_since_last_inbound: null,
+      source: 'invalid_phone',
+    };
+  }
+
+  let latestInboundMs = null;
+  let source = 'none';
+
+  // 1. Check real-time in-memory incoming webhook buffer first
+  for (const ev of incomingEventsBuffer) {
+    if (ev.channel !== 'whatsapp') continue;
+    const evTail = String(ev.phone || ev.conversation_id || '').replace(/\D/g, '').slice(-10);
+    if (evTail !== tail10) continue;
+    const ts = Date.parse(ev.timestamp || '');
+    if (!Number.isNaN(ts) && (latestInboundMs === null || ts > latestInboundMs)) {
+      latestInboundMs = ts;
+      source = 'webhook_buffer';
+    }
+  }
+
+  // 2. Check Supabase whatsapp_messages for latest Inbound message
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('whatsapp_messages')
+        .select('created_at')
+        .eq('direction', 'Inbound')
+        .ilike('phone_number', `%${tail10}%`)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!error && data?.created_at) {
+        const dbTs = Date.parse(data.created_at);
+        if (!Number.isNaN(dbTs) && (latestInboundMs === null || dbTs > latestInboundMs)) {
+          latestInboundMs = dbTs;
+          source = 'supabase';
+        }
+      } else if (!error && latestInboundMs === null) {
+        source = 'supabase';
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+
+  if (latestInboundMs === null) {
+    if (source === 'supabase') {
+      return {
+        known: true,
+        window_open: false,
+        last_inbound_at: null,
+        hours_since_last_inbound: null,
+        source: 'supabase',
+      };
+    }
+    return {
+      known: false,
+      window_open: true,
+      last_inbound_at: null,
+      hours_since_last_inbound: null,
+      source: 'unverified',
+    };
+  }
+
+  const diffMs = Math.max(0, Date.now() - latestInboundMs);
+  const hours = Number((diffMs / 3600000).toFixed(2));
+  return {
+    known: true,
+    window_open: diffMs <= WA_SERVICE_WINDOW_MS,
+    last_inbound_at: new Date(latestInboundMs).toISOString(),
+    hours_since_last_inbound: hours,
+    source,
+  };
+}
 
 function pruneReplyLocks() {
   const now = Date.now();
