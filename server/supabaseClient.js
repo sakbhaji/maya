@@ -495,7 +495,11 @@ export const db = {
 
   async listLeads(filters = {}) {
     if (supabase) {
-      let query = supabase.from('leads').select('*').order('created_at', { ascending: false });
+      let query = supabase
+        .from('leads')
+        .select('*')
+        .order('updated_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false });
       if (filters.source && filters.source !== 'All') {
         query = query.eq('source', filters.source);
       }

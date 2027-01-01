@@ -674,13 +674,21 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
 
               if (leadId && (flowTurn.leadUpdate || flowTurn.summaryNote)) {
                 try {
-                  const leadPatch = { ...(flowTurn.leadUpdate || {}) };
+                  const leadPatch = {
+                    ...(flowTurn.leadUpdate || {}),
+                    source: 'WhatsApp',
+                    temperature: 'Hot',
+                    updated_at: new Date().toISOString(),
+                  };
+                  const { data: currLead } = await supabase
+                    .from('leads')
+                    .select('notes, status')
+                    .eq('id', leadId)
+                    .maybeSingle();
+                  if (flowTurn.completed && (!currLead?.status || currLead.status === 'Converted' || currLead.status === 'Lost')) {
+                    leadPatch.status = 'New';
+                  }
                   if (flowTurn.summaryNote) {
-                    const { data: currLead } = await supabase
-                      .from('leads')
-                      .select('notes')
-                      .eq('id', leadId)
-                      .maybeSingle();
                     leadPatch.notes = [currLead?.notes, flowTurn.summaryNote].filter(Boolean).join('\n\n').slice(-2000);
                   }
                   if (Object.keys(leadPatch).length > 0) {
