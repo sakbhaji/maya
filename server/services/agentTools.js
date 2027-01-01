@@ -6,6 +6,14 @@ import { hasScope } from './agentAuth.js';
 import { generateMarketingPoster, getStoredPosterById, sendWhatsAppImagePreview } from './posterStudio.js';
 import { sendWhatsAppText } from '../routes/whatsapp.js';
 import { cancelPendingLeadFollowups, computeNextRunIso, executeScheduledJob } from './agentScheduler.js';
+import {
+  claimReplySlot,
+  fetchStoredFlightQuote,
+  getMessageDeliveryStatus,
+  listRecentWebhookEvents,
+  recordMessageDeliveryStatus,
+  searchAndStoreLiveFlights,
+} from './replyCoordinator.js';
 
 export const AGENT_TOOL_DEFINITIONS = [
   // ===================== READ TOOLS (scope: read) =====================
@@ -120,6 +128,122 @@ export const AGENT_TOOL_DEFINITIONS = [
       type: 'object',
       properties: {
         status: { type: 'string', enum: ['all', 'pending', 'approved', 'rejected', 'overridden', 'executed'], default: 'all' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_recent_messages',
+    scope: 'read',
+    description:
+      'Retrieve recent incoming/outgoing messages across WhatsApp, Facebook, and Instagram (including real-time webhook events).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', enum: ['all', 'whatsapp', 'facebook', 'instagram'], default: 'all' },
+        limit: { type: 'number', default: 25 },
+        since: { type: 'string', description: 'Optional ISO-8601 timestamp filter (e.g. 2027-01-01T00:00:00Z)' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_facebook_comments',
+    scope: 'read',
+    description: 'Retrieve recent Facebook Page comments and enquiry threads from live Meta Graph API and webhook logs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', default: 25 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_instagram_dms',
+    scope: 'read',
+    description: 'Retrieve recent Instagram Direct Messages from live Meta Graph API, CRM logs, and real-time webhook events.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', default: 25 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_conversation_history',
+    scope: 'read',
+    description:
+      'Retrieve full chronological conversation history for a conversation_id (supports phone number, wa:<digits>, lead:<id>, ig:<id>, fb:<id>, or chat session ID).',
+    inputSchema: {
+      type: 'object',
+      required: ['conversation_id'],
+      properties: {
+        conversation_id: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_message_delivery_status',
+    scope: 'read',
+    description: 'Check actual WhatsApp Cloud API delivery status (sent, delivered, read, failed) by message_id.',
+    inputSchema: {
+      type: 'object',
+      required: ['message_id'],
+      properties: {
+        message_id: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search_live_flights',
+    scope: 'read',
+    description:
+      'Search live flight options via configured flight/GDS API and save a traceable quote_id. Never invents or estimates fares when live API is unavailable.',
+    inputSchema: {
+      type: 'object',
+      required: ['origin', 'destination'],
+      properties: {
+        origin: { type: 'string', description: 'IATA airport code (e.g. YYZ, YEG, DEL)' },
+        destination: { type: 'string', description: 'IATA airport code (e.g. DEL, ATQ, GVA)' },
+        dates: {
+          type: 'object',
+          properties: {
+            departure_date: { type: 'string', description: 'YYYY-MM-DD' },
+            return_date: { type: 'string', description: 'Optional YYYY-MM-DD for round-trip' },
+          },
+        },
+        passengers: { type: 'number', default: 1 },
+        cabin: { type: 'string', enum: ['economy', 'premium_economy', 'business', 'first'], default: 'economy' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_flight_quote',
+    scope: 'read',
+    description: 'Retrieve a saved flight quote record by quote_id with exact timestamp, status, and verified fare rows.',
+    inputSchema: {
+      type: 'object',
+      required: ['quote_id'],
+      properties: {
+        quote_id: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_ad_campaign_details',
+    scope: 'read',
+    description: 'Retrieve detailed Meta Ads campaign performance, status, spend, leads, CPL, and CTR by campaign_id.',
+    inputSchema: {
+      type: 'object',
+      required: ['campaign_id'],
+      properties: {
+        campaign_id: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -281,10 +405,10 @@ export const AGENT_TOOL_DEFINITIONS = [
     },
   },
   {
-    name: 'send_whatsapp_message',
+    name: 'send_whatsapp_text',
     scope: 'write',
     description:
-      'Send a direct WhatsApp text message (e.g. flight price quotes, owner alerts, or daily briefings) via WhatsApp Cloud API.',
+      'Send a direct WhatsApp text message (e.g. flight quotes, owner alerts, or replies) via WhatsApp Cloud API. Checks cross-agent reply lock to prevent duplicate replies with Gemini and returns message_id + delivery_status.',
     inputSchema: {
       type: 'object',
       required: ['phone', 'message'],
@@ -296,6 +420,54 @@ export const AGENT_TOOL_DEFINITIONS = [
         message: {
           type: 'string',
           description: 'Text message body (max 4000 chars)',
+        },
+        force_send: {
+          type: 'boolean',
+          default: false,
+          description: 'Set true only for owner alerts/explicit manual sends to bypass the 45s Gemini/Dot duplicate reply lock',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'send_whatsapp_message',
+    scope: 'write',
+    description:
+      'Alias for send_whatsapp_text — sends a direct WhatsApp text message via WhatsApp Cloud API and returns structured delivery metadata.',
+    inputSchema: {
+      type: 'object',
+      required: ['phone', 'message'],
+      properties: {
+        phone: {
+          type: 'string',
+          description: 'Recipient phone number with country code, e.g. +91 8878933778 or +1 780-263-2221',
+        },
+        message: {
+          type: 'string',
+          description: 'Text message body (max 4000 chars)',
+        },
+        force_send: {
+          type: 'boolean',
+          default: false,
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'request_ad_campaign_change',
+    scope: 'write',
+    description:
+      'Request a Meta Ads campaign budget, status, targeting, or creative change. Always queues a mandatory Owner Approval item and never mutates live ad spend autonomously.',
+    inputSchema: {
+      type: 'object',
+      required: ['campaign_id', 'changes'],
+      properties: {
+        campaign_id: { type: 'string' },
+        changes: {
+          type: 'object',
+          description: 'Proposed changes such as { status: "PAUSED", daily_budget_cad: 25, reason: "..." }',
         },
       },
       additionalProperties: false,
@@ -497,7 +669,359 @@ export async function invokeAgentTool({
       }
       case 'list_approvals': {
         const approvals = await agentStore.listApprovals(clientId, args.status || 'all');
-        result = { ok: true, count: approvals.length, approvals };
+        result = { ok: true, count: approvals.length, approvals, timestamp: new Date().toISOString() };
+        break;
+      }
+      case 'get_recent_messages': {
+        const channel = String(args.channel || 'all').toLowerCase();
+        const limit = Math.min(80, Math.max(1, Number(args.limit) || 25));
+        const since = String(args.since || '').trim();
+        const sinceMs = since ? Date.parse(since) : NaN;
+        const combined = [];
+
+        // 1. Live in-memory real-time webhook buffer
+        for (const ev of listRecentWebhookEvents({ channel, since, limit })) {
+          combined.push({
+            id: ev.id,
+            channel: ev.channel,
+            direction: 'inbound',
+            conversation_id: ev.conversation_id,
+            sender_name: ev.sender_name || ev.phone || ev.sender_id || 'Contact',
+            phone: ev.phone || null,
+            text: ev.text,
+            handled_by: ev.handled_by,
+            delivery_status: 'received',
+            timestamp: ev.timestamp,
+          });
+        }
+
+        // 2. Supabase whatsapp_messages
+        if (supabase && (channel === 'all' || channel === 'whatsapp')) {
+          let q = supabase
+            .from('whatsapp_messages')
+            .select('id, wa_message_id, phone_number, client_name, direction, message_text, replied_by_maya, delivery_status, created_at')
+            .order('created_at', { ascending: false })
+            .limit(limit);
+          if (since && !Number.isNaN(sinceMs)) q = q.gte('created_at', new Date(sinceMs).toISOString());
+          const { data: waRows } = await q;
+          for (const m of waRows || []) {
+            combined.push({
+              id: m.wa_message_id || m.id,
+              record_id: m.id,
+              channel: 'whatsapp',
+              direction: String(m.direction || '').toLowerCase() === 'outbound' ? 'outbound' : 'inbound',
+              conversation_id: `wa:${String(m.phone_number || '').replace(/\D/g, '').slice(-10)}`,
+              sender_name: m.client_name || m.phone_number,
+              phone: m.phone_number,
+              text: m.message_text,
+              handled_by: m.replied_by_maya ? 'gemini' : 'human',
+              delivery_status: String(m.delivery_status || 'sent').toLowerCase(),
+              timestamp: m.created_at,
+            });
+          }
+        }
+
+        // 3. Social messages logged in CRM leads (Facebook / Instagram)
+        if (supabase && (channel === 'all' || channel === 'facebook' || channel === 'instagram')) {
+          const { data: leadRows } = await supabase
+            .from('leads')
+            .select('id, client_name, source, phone, notes, created_at')
+            .in('source', channel === 'all' ? ['Facebook', 'Instagram'] : [channel === 'facebook' ? 'Facebook' : 'Instagram'])
+            .order('created_at', { ascending: false })
+            .limit(limit);
+          for (const l of leadRows || []) {
+            const ts = l.created_at;
+            if (!Number.isNaN(sinceMs) && Date.parse(ts) < sinceMs) continue;
+            combined.push({
+              id: `lead_${l.id}`,
+              record_id: l.id,
+              channel: String(l.source || '').toLowerCase(),
+              direction: 'inbound',
+              conversation_id: `lead:${l.id}`,
+              sender_name: l.client_name,
+              phone: l.phone || null,
+              text: String(l.notes || '').slice(-400),
+              delivery_status: 'received',
+              timestamp: ts,
+            });
+          }
+        }
+
+        const dedup = new Map();
+        for (const item of combined) dedup.set(String(item.id), item);
+        const sorted = Array.from(dedup.values())
+          .sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0))
+          .slice(0, limit);
+
+        result = {
+          ok: true,
+          channel,
+          count: sorted.length,
+          messages: sorted,
+          timestamp: new Date().toISOString(),
+        };
+        break;
+      }
+      case 'get_facebook_comments': {
+        const limit = Math.min(50, Math.max(1, Number(args.limit) || 25));
+        const comments = [];
+
+        for (const ev of listRecentWebhookEvents({ channel: 'facebook', limit })) {
+          if (ev.event_type.includes('comment') || ev.event_type === 'feed') {
+            comments.push({
+              id: ev.id,
+              source: 'webhook_realtime',
+              sender_name: ev.sender_name || ev.sender_id || 'Facebook User',
+              text: ev.text,
+              handled_by: ev.handled_by,
+              timestamp: ev.timestamp,
+            });
+          }
+        }
+
+        // Live Meta Graph API fetch for recent Page posts & comments if configured
+        if (config.metaFacebookPageId && config.metaPageAccessToken) {
+          try {
+            const ver = config.metaGraphApiVersion || 'v27.0';
+            const url = `https://graph.facebook.com/${ver}/${encodeURIComponent(config.metaFacebookPageId)}/posts?fields=id,message,created_time,comments.limit(10){id,from,message,created_time}&limit=5`;
+            const resp = await fetch(url, { headers: { Authorization: `Bearer ${config.metaPageAccessToken}` } });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && Array.isArray(data?.data)) {
+              for (const post of data.data) {
+                for (const c of post.comments?.data || []) {
+                  comments.push({
+                    id: c.id,
+                    post_id: post.id,
+                    source: 'meta_graph_live',
+                    sender_name: c.from?.name || 'Facebook User',
+                    sender_id: c.from?.id || null,
+                    text: c.message || '',
+                    timestamp: c.created_time,
+                  });
+                }
+              }
+            }
+          } catch {
+            // non-blocking
+          }
+        }
+
+        const unique = Array.from(new Map(comments.map((c) => [c.id, c])).values())
+          .sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0))
+          .slice(0, limit);
+
+        result = {
+          ok: true,
+          count: unique.length,
+          comments: unique,
+          timestamp: new Date().toISOString(),
+        };
+        break;
+      }
+      case 'get_instagram_dms': {
+        const limit = Math.min(50, Math.max(1, Number(args.limit) || 25));
+        const dms = [];
+
+        for (const ev of listRecentWebhookEvents({ channel: 'instagram', limit })) {
+          dms.push({
+            id: ev.id,
+            conversation_id: ev.conversation_id,
+            source: 'webhook_realtime',
+            sender_name: ev.sender_name || ev.sender_id || 'Instagram User',
+            sender_id: ev.sender_id || null,
+            text: ev.text,
+            handled_by: ev.handled_by,
+            timestamp: ev.timestamp,
+          });
+        }
+
+        if (config.metaFacebookPageId && (config.metaPageAccessToken || config.instagramAccessToken)) {
+          try {
+            const ver = config.metaGraphApiVersion || 'v27.0';
+            const token = config.metaPageAccessToken || config.instagramAccessToken;
+            const url = `https://graph.facebook.com/${ver}/${encodeURIComponent(config.metaFacebookPageId)}/conversations?platform=instagram&fields=id,updated_time,participants{id,name,username},messages.limit(5){id,from,message,created_time}&limit=10`;
+            const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+            const data = await resp.json().catch(() => ({}));
+            if (resp.ok && Array.isArray(data?.data)) {
+              for (const conv of data.data) {
+                for (const m of conv.messages?.data || []) {
+                  dms.push({
+                    id: m.id,
+                    conversation_id: `ig:${conv.id}`,
+                    source: 'meta_graph_live',
+                    sender_name: m.from?.username || m.from?.name || 'Instagram User',
+                    sender_id: m.from?.id || null,
+                    text: m.message || '',
+                    timestamp: m.created_time,
+                  });
+                }
+              }
+            }
+          } catch {
+            // non-blocking
+          }
+        }
+
+        if (supabase && dms.length < limit) {
+          const { data: igLeads } = await supabase
+            .from('leads')
+            .select('id, client_name, notes, created_at')
+            .eq('source', 'Instagram')
+            .order('created_at', { ascending: false })
+            .limit(limit);
+          for (const l of igLeads || []) {
+            dms.push({
+              id: `lead_${l.id}`,
+              conversation_id: `lead:${l.id}`,
+              source: 'crm_lead',
+              sender_name: l.client_name,
+              text: String(l.notes || '').slice(-400),
+              timestamp: l.created_at,
+            });
+          }
+        }
+
+        const unique = Array.from(new Map(dms.map((d) => [d.id, d])).values())
+          .sort((a, b) => Date.parse(b.timestamp || 0) - Date.parse(a.timestamp || 0))
+          .slice(0, limit);
+
+        result = {
+          ok: true,
+          count: unique.length,
+          dms: unique,
+          timestamp: new Date().toISOString(),
+        };
+        break;
+      }
+      case 'get_conversation_history': {
+        const cidRaw = String(args.conversation_id || '').trim();
+        if (!cidRaw) throw Object.assign(new Error('conversation_id is required.'), { statusCode: 400 });
+        const messages = [];
+        const digits = cidRaw.replace(/\D/g, '');
+
+        if (supabase && (cidRaw.startsWith('wa:') || digits.length >= 10)) {
+          const tail = digits.slice(-10);
+          const { data } = await supabase
+            .from('whatsapp_messages')
+            .select('id, wa_message_id, phone_number, client_name, direction, message_text, replied_by_maya, delivery_status, created_at')
+            .ilike('phone_number', `%${tail}%`)
+            .order('created_at', { ascending: true })
+            .limit(60);
+          for (const m of data || []) {
+            messages.push({
+              id: m.wa_message_id || m.id,
+              channel: 'whatsapp',
+              direction: String(m.direction || '').toLowerCase() === 'outbound' ? 'outbound' : 'inbound',
+              sender: m.direction === 'Outbound' ? (m.replied_by_maya ? 'MAYA AI' : 'Team') : m.client_name || m.phone_number,
+              text: m.message_text,
+              delivery_status: String(m.delivery_status || 'sent').toLowerCase(),
+              timestamp: m.created_at,
+            });
+          }
+        }
+
+        if (supabase && cidRaw.startsWith('lead:')) {
+          const lid = cidRaw.slice(5);
+          const { data: lead } = await supabase.from('leads').select('*').eq('id', lid).maybeSingle();
+          if (lead) {
+            messages.push({
+              id: `lead_notes_${lead.id}`,
+              channel: String(lead.source || 'crm').toLowerCase(),
+              direction: 'inbound',
+              sender: lead.client_name,
+              text: lead.notes || '',
+              timestamp: lead.created_at,
+            });
+          }
+        }
+
+        if (messages.length === 0) {
+          for (const ev of listRecentWebhookEvents({ channel: 'all', limit: 60 })) {
+            const evDigits = String(ev.phone || ev.conversation_id || '').replace(/\D/g, '').slice(-10);
+            if (
+              ev.conversation_id === cidRaw ||
+              (digits.length >= 10 && evDigits === digits.slice(-10))
+            ) {
+              messages.push({
+                id: ev.id,
+                channel: ev.channel,
+                direction: 'inbound',
+                sender: ev.sender_name || ev.phone || ev.sender_id || 'Contact',
+                text: ev.text,
+                handled_by: ev.handled_by,
+                delivery_status: 'received',
+                timestamp: ev.timestamp,
+              });
+            }
+          }
+        }
+
+        if (messages.length === 0) {
+          const chatMsgs = await db.getChatMessages(cidRaw).catch(() => []);
+          for (const m of chatMsgs || []) {
+            messages.push({
+              id: m.id,
+              channel: 'dashboard_chat',
+              direction: m.role === 'assistant' ? 'outbound' : 'inbound',
+              sender: m.role === 'assistant' ? 'MAYA AI' : 'Owner',
+              text: m.content,
+              timestamp: m.created_at,
+            });
+          }
+        }
+
+        result = {
+          ok: true,
+          conversation_id: cidRaw,
+          count: messages.length,
+          messages,
+          timestamp: new Date().toISOString(),
+        };
+        break;
+      }
+      case 'get_message_delivery_status': {
+        result = await getMessageDeliveryStatus(args.message_id);
+        break;
+      }
+      case 'search_live_flights': {
+        result = await searchAndStoreLiveFlights({
+          clientId,
+          origin: args.origin,
+          destination: args.destination,
+          dates: args.dates || {},
+          passengers: args.passengers || 1,
+          cabin: args.cabin || 'economy',
+        });
+        break;
+      }
+      case 'get_flight_quote': {
+        result = await fetchStoredFlightQuote(clientId, args.quote_id);
+        break;
+      }
+      case 'get_ad_campaign_details': {
+        const campaignId = String(args.campaign_id || '').trim();
+        if (!campaignId) throw Object.assign(new Error('campaign_id is required.'), { statusCode: 400 });
+        const cc = await getCommandCentreData({ range: '30d', mode: 'cached' });
+        const found = (cc.ads?.campaigns || []).find(
+          (c) => String(c.id) === campaignId || String(c.name || '').toLowerCase() === campaignId.toLowerCase()
+        );
+        if (!found) {
+          result = {
+            ok: false,
+            found: false,
+            campaign_id: campaignId,
+            error: `Campaign "${campaignId}" not found in active Meta Ads snapshot.`,
+            timestamp: new Date().toISOString(),
+          };
+        } else {
+          result = {
+            ok: true,
+            found: true,
+            campaign_id: found.id,
+            campaign: found,
+            timestamp: new Date().toISOString(),
+          };
+        }
         break;
       }
       case 'upsert_crm_lead': {
@@ -696,24 +1220,64 @@ export async function invokeAgentTool({
             .catch(() => {});
         }
 
+        if (waRes.messageId) {
+          await recordMessageDeliveryStatus({
+            messageId: waRes.messageId,
+            status: 'sent',
+            phone: waRes.toPhone || phone,
+          });
+        }
+
         result = {
           ok: true,
           sent: true,
+          record_id: waRes.messageId || assetId || null,
+          message_id: waRes.messageId,
+          delivery_status: 'sent',
           toPhone: waRes.toPhone || phone,
-          messageId: waRes.messageId,
-          assetId: assetId || null,
-          imageUrl: resolvedUrl,
+          asset_id: assetId || null,
+          image_url: resolvedUrl,
+          timestamp: new Date().toISOString(),
         };
         break;
       }
+      case 'send_whatsapp_text':
       case 'send_whatsapp_message': {
         const phone = String(args.phone || '').trim();
         const message = String(args.message || '').trim();
         if (!phone || !message) {
           throw Object.assign(new Error('Both phone and message are required.'), { statusCode: 400 });
         }
+        const digits = phone.replace(/\D/g, '').slice(-10);
+        if (!args.force_send) {
+          const slot = claimReplySlot({
+            channel: 'whatsapp',
+            conversationKey: digits,
+            responder: actorRole === 'owner' ? 'owner' : 'dot',
+          });
+          if (!slot.allowed) {
+            result = {
+              ok: false,
+              sent: false,
+              skipped: true,
+              reason: slot.reason,
+              locked_by: slot.lockedBy,
+              locked_at: slot.lockedAt,
+              message: `Skipped to prevent duplicate reply: ${slot.lockedBy} already replied to this conversation at ${slot.lockedAt}. Pass force_send=true only for explicit owner alerts.`,
+              timestamp: new Date().toISOString(),
+            };
+            break;
+          }
+        }
         const sent = await sendWhatsAppText(phone, message);
         const messageId = sent?.messages?.[0]?.id || null;
+        if (messageId) {
+          await recordMessageDeliveryStatus({
+            messageId,
+            status: 'sent',
+            phone,
+          });
+        }
         if (supabase) {
           await supabase
             .from('whatsapp_messages')
@@ -727,8 +1291,50 @@ export async function invokeAgentTool({
             })
             .catch(() => {});
         }
-        result = { ok: true, sent: true, toPhone: phone, messageId };
+        result = {
+          ok: true,
+          sent: true,
+          record_id: messageId,
+          message_id: messageId,
+          delivery_status: 'sent',
+          phone,
+          timestamp: new Date().toISOString(),
+        };
         break;
+      }
+      case 'request_ad_campaign_change': {
+        const campaignId = String(args.campaign_id || '').trim();
+        if (!campaignId || !args.changes || typeof args.changes !== 'object') {
+          throw Object.assign(new Error('campaign_id and changes object are required.'), { statusCode: 400 });
+        }
+        const approval = await agentStore.createApproval(clientId, {
+          action_type: 'spend',
+          title: `Ad Campaign Change Approval (${campaignId})`,
+          summary: `Requested changes to Meta campaign ${campaignId}: ${JSON.stringify(args.changes).slice(0, 400)}`,
+          payload: { campaign_id: campaignId, changes: args.changes },
+          requested_by: actor,
+        });
+        await agentStore.appendAuditLog({
+          clientId,
+          actor,
+          actorRole,
+          channel,
+          toolName,
+          scopeRequired: def.scope,
+          status: 'queued_for_approval',
+          summary: `Queued ad campaign change approval for ${campaignId}`,
+          requestMeta: { approvalId: approval.id, campaignId },
+        });
+        return {
+          ok: true,
+          queued_for_approval: true,
+          approval_id: approval.id,
+          record_id: approval.id,
+          campaign_id: campaignId,
+          requested_changes: args.changes,
+          status: approval.status,
+          timestamp: approval.created_at,
+        };
       }
       case 'schedule_job': {
         const job = await agentStore.saveJob(clientId, {

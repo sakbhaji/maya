@@ -1,16 +1,24 @@
 async function request(url, options = {}) {
   const res = await fetch(url, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.authRequired = Boolean(data.authRequired);
+    throw err;
   }
   return data;
 }
 
 export const api = {
+  authSession: () => request('/api/auth/session'),
+  authLogin: (password) =>
+    request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  authLogout: () => request('/api/auth/logout', { method: 'POST' }),
   getStatus: () => request('/api/dashboard/status'),
   getDashboard: () => request('/api/dashboard'),
   getCommandCentre: (params = {}) => {

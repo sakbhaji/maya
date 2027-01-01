@@ -39,6 +39,7 @@ import mcpRoutes, {
   buildOAuthServerMetadata,
 } from './routes/mcp.js';
 import jarvisIntegrationRoutes from './routes/jarvisIntegration.js';
+import { authRouter, requireApiAuth } from './middleware/authGuard.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,6 +64,10 @@ app.get('/.well-known/oauth-protected-resource', (req, res) => {
 app.get('/.well-known/oauth-authorization-server', (req, res) => {
   res.json(buildOAuthServerMetadata(req));
 });
+
+// Password Auth & Global API Security Middleware
+app.use('/api/auth', authRouter);
+app.use(requireApiAuth);
 
 // API Routes
 app.use('/api/dashboard', dashboardRoutes);

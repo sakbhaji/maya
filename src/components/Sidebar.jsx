@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Inbox,
   LayoutGrid,
+  LogOut,
   Menu,
   Moon,
   Plane,
@@ -33,6 +34,8 @@ export function Sidebar({
   refreshing,
   theme = 'light',
   onToggleTheme,
+  passwordProtected = false,
+  onLogout,
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const isOnline = Boolean(status?.supabaseConnected || status?.metaAiConnected);
@@ -137,6 +140,15 @@ export function Sidebar({
             >
               {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             </button>
+            {passwordProtected && onLogout && (
+              <button
+                onClick={onLogout}
+                title="Lock dashboard"
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       </div>

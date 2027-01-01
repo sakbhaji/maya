@@ -10,6 +10,7 @@ import { FollowUpsView } from './components/FollowUpsView';
 import { TechnicalView } from './components/TechnicalView';
 import { SainikCallerView } from './components/SainikCallerView';
 import { AgentHubView } from './components/AgentHubView';
+import { LoginGate } from './components/LoginGate';
 
 export default function App() {
   if (typeof window !== 'undefined' && window.location.pathname.startsWith('/sainik-caller')) {
@@ -18,6 +19,7 @@ export default function App() {
 
   // Dashboard Home Page is dedicated exclusively to MAYA
   const [activeTab, setActiveTab] = useState('chat');
+  const [authState, setAuthState] = useState({ checking: true, authenticated: false, passwordProtected: false });
   const [theme, setTheme] = useState(() => {
     if (typeof window !== 'undefined') {
       return window.localStorage.getItem('maya_theme_v2') || 'light';
@@ -39,7 +41,25 @@ export default function App() {
     }
   }, [theme]);
 
+  const checkSession = useCallback(async () => {
+    try {
+      const s = await api.authSession();
+      setAuthState({
+        checking: false,
+        authenticated: Boolean(s.authenticated),
+        passwordProtected: Boolean(s.passwordProtected),
+      });
+    } catch {
+      setAuthState({ checking: false, authenticated: true, passwordProtected: false });
+    }
+  }, []);
+
+  useEffect(() => {
+    checkSession();
+  }, [checkSession]);
+
   const fetchAll = useCallback(async () => {
+    if (!authState.authenticated) return;
     setRefreshing(true);
     try {
       const [stRes, dashRes] = await Promise.allSettled([api.getStatus(), api.getDashboard()]);
@@ -51,11 +71,30 @@ export default function App() {
       setLoadingDash(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [authState.authenticated]);
 
   useEffect(() => {
-    fetchAll();
-  }, [fetchAll]);
+    if (authState.authenticated) {
+      fetchAll();
+    }
+  }, [authState.authenticated, fetchAll]);
+
+  const handleLogout = async () => {
+    await api.authLogout().catch(() => {});
+    setAuthState((prev) => ({ ...prev, authenticated: !prev.passwordProtected }));
+  };
+
+  if (authState.checking) {
+    return (
+      <div className="min-h-screen mac-canvas flex items-center justify-center text-xs text-[var(--text-muted)]">
+        Checking security session...
+      </div>
+    );
+  }
+
+  if (authState.passwordProtected && !authState.authenticated) {
+    return <LoginGate onAuthenticated={checkSession} />;
+  }
 
   const handleAskAI = (prompt) => {
     setPendingAIPrompt(prompt);
@@ -74,6 +113,8 @@ export default function App() {
         refreshing={refreshing}
         theme={theme}
         onToggleTheme={toggleTheme}
+        passwordProtected={authState.passwordProtected}
+        onLogout={handleLogout}
       />
 
       <main className="flex-1 min-w-0 min-h-screen">

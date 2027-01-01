@@ -5,6 +5,12 @@ import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.
 import { isEmergencyStopped } from '../services/mayaPolicy.js';
 import { getOwnerProfile, handleOwnerWhatsAppCommand, isOwnerWhatsApp } from '../services/ownerBossMode.js';
 import { extractTravelDetails, getActiveOwnerAlertNumber } from '../services/socialLeadCapture.js';
+import {
+  claimReplySlot,
+  recordIncomingWebhookEvent,
+  recordMessageDeliveryStatus,
+} from '../services/replyCoordinator.js';
+import { cancelPendingLeadFollowups } from '../services/agentScheduler.js';
 
 const router = express.Router();
 
@@ -311,6 +317,23 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
       const value = change?.value || {};
       const messages = Array.isArray(value.messages) ? value.messages : [];
       const contacts = Array.isArray(value.contacts) ? value.contacts : [];
+      const statuses = Array.isArray(value.statuses) ? value.statuses : [];
+
+      // Sync real-time Meta WhatsApp Cloud API delivery receipts (sent / delivered / read / failed)
+      for (const st of statuses) {
+        if (!st?.id) continue;
+        const errMsg =
+          Array.isArray(st.errors) && st.errors[0]
+            ? `${st.errors[0].code || ''} ${st.errors[0].title || st.errors[0].message || ''}`.trim()
+            : null;
+        await recordMessageDeliveryStatus({
+          messageId: st.id,
+          status: st.status || 'sent',
+          phone: st.recipient_id ? `+${String(st.recipient_id).replace(/[^\d]/g, '')}` : '',
+          error: errMsg,
+          timestamp: st.timestamp ? new Date(Number(st.timestamp) * 1000).toISOString() : new Date().toISOString(),
+        });
+      }
 
       for (const msg of messages) {
         if (!msg || !['text', 'audio', 'image', 'document'].includes(msg.type)) continue;
@@ -538,7 +561,37 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
           });
         }
 
-        // 4. Generate warm multi-turn customer-safe travel-advisor reply & send via WhatsApp Cloud API
+        // 3b. Record incoming real-time webhook event for Dot/JARVIS visibility & auto-cancel pending lead follow-ups
+        const optedOut = /\b(stop|unsubscribe|opt[\s-]?out|don'?t\s+message)\b/i.test(textBody);
+        void recordIncomingWebhookEvent({
+          channel: 'whatsapp',
+          eventType: msg.type || 'text',
+          eventId: msgId,
+          conversationId: `wa:${fromPhone.slice(-10)}`,
+          senderName: clientName,
+          phone: `+${fromPhone}`,
+          text: textBody,
+          handledBy: 'gemini',
+        });
+        void cancelPendingLeadFollowups({
+          phone: `+${fromPhone}`,
+          leadId: leadId || '',
+          reason: optedOut ? 'customer_opted_out' : 'customer_replied',
+        }).catch(() => {});
+
+        // 4. Single-reply coordination lock (prevents duplicate replies between Gemini and Dot)
+        const replySlot = claimReplySlot({
+          channel: 'whatsapp',
+          eventId: msgId,
+          conversationKey: fromPhone.slice(-10),
+          responder: 'gemini',
+        });
+        if (!replySlot.allowed) {
+          results.push({ msgId, to: fromPhone, status: 'skipped', reason: replySlot.reason, lockedBy: replySlot.lockedBy });
+          continue;
+        }
+
+        // 5. Generate warm multi-turn customer-safe travel-advisor reply & send via WhatsApp Cloud API
         if (isWhatsAppConfigured || typeof deps.sendFn === 'function') {
           const rawReply = await generateDmChatReply(textBody, 'whatsapp:wa_dm', {
             ...deps,

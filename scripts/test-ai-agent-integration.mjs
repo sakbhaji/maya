@@ -8,9 +8,15 @@ import mcpRoutes, {
   buildOAuthServerMetadata,
 } from '../server/routes/mcp.js';
 import jarvisRoutes from '../server/routes/jarvisIntegration.js';
+import { authRouter, requireApiAuth } from '../server/middleware/authGuard.js';
 import { agentStore, DEFAULT_CLIENT_ID } from '../server/services/agentStore.js';
 import { createAgentCredential } from '../server/services/agentAuth.js';
 import { cancelPendingLeadFollowups, executeScheduledJob } from '../server/services/agentScheduler.js';
+import {
+  claimReplySlot,
+  recordIncomingWebhookEvent,
+  recordMessageDeliveryStatus,
+} from '../server/services/replyCoordinator.js';
 
 function createTestApp() {
   const app = express();
@@ -21,6 +27,8 @@ function createTestApp() {
   app.get('/.well-known/oauth-authorization-server', (req, res) =>
     res.json(buildOAuthServerMetadata(req))
   );
+  app.use('/api/auth', authRouter);
+  app.use(requireApiAuth);
   app.use('/api/mcp', mcpRoutes);
   app.use('/api/jarvis', jarvisRoutes);
   return app;
@@ -98,8 +106,10 @@ function reqJson(app, path, { method = 'GET', headers = {}, body } = {}) {
 }
 
 async function run() {
+  const testPassword = process.env.DASHBOARD_PASSWORD || 'e2e_secure_pass_2027';
+  process.env.DASHBOARD_PASSWORD = testPassword;
+
   const app = createTestApp();
-  const port = app;
   console.log('\nRunning AI Agent Integration E2E Suite (in-process Express dispatch)\n');
 
   const createdIds = {
@@ -116,24 +126,60 @@ async function run() {
     console.log(`  PASS: ${label}`);
   };
 
+  let ownerCookieHeader = {};
+
   try {
-    // 1. OAuth Discovery
+    // 1. Password Protection & Session Auth
+    await step('Password protection blocks unauthenticated API calls and issues signed HttpOnly cookie', async () => {
+      const blocked = await reqJson(app, '/api/jarvis/overview');
+      assert.equal(blocked.status, 401);
+
+      const sessionBefore = await reqJson(app, '/api/auth/session');
+      assert.equal(sessionBefore.status, 200);
+      assert.equal(sessionBefore.json.passwordProtected, true);
+      assert.equal(sessionBefore.json.authenticated, false);
+
+      const wrong = await reqJson(app, '/api/auth/login', {
+        method: 'POST',
+        body: { password: 'wrong_password' },
+      });
+      assert.equal(wrong.status, 401);
+
+      const ok = await reqJson(app, '/api/auth/login', {
+        method: 'POST',
+        body: { password: testPassword },
+      });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.json.authenticated, true);
+      const rawCookie = Array.isArray(ok.headers['set-cookie'])
+        ? ok.headers['set-cookie'][0]
+        : ok.headers['set-cookie'];
+      assert.ok(String(rawCookie || '').includes('gt_session='), 'Login must set gt_session cookie');
+      const cookiePair = String(rawCookie).split(';')[0];
+      ownerCookieHeader = { Cookie: cookiePair };
+
+      const allowed = await reqJson(app, '/api/jarvis/overview', { headers: ownerCookieHeader });
+      assert.equal(allowed.status, 200);
+      assert.equal(allowed.json.ok, true);
+    });
+
+    // 2. OAuth Discovery
     await step('OAuth 2.0 Protected Resource & Authorization Server metadata', async () => {
-      const pr = await reqJson(port, '/.well-known/oauth-protected-resource');
+      const pr = await reqJson(app, '/.well-known/oauth-protected-resource');
       assert.equal(pr.status, 200);
       assert.ok(pr.json.resource.endsWith('/api/mcp'));
       assert.deepEqual(pr.json.scopes_supported, ['read', 'write', 'schedule']);
 
-      const as = await reqJson(port, '/.well-known/oauth-authorization-server');
+      const as = await reqJson(app, '/.well-known/oauth-authorization-server');
       assert.equal(as.status, 200);
       assert.ok(as.json.authorization_endpoint.endsWith('/api/mcp/oauth/authorize'));
       assert.ok(as.json.token_endpoint.endsWith('/api/mcp/oauth/token'));
       assert.ok(as.json.registration_endpoint.endsWith('/api/mcp/oauth/register'));
     });
 
-    // 2. Unauthenticated MCP returns 401 + RFC 9728 WWW-Authenticate
+    // 3. Unauthenticated MCP returns 401 + RFC 9728 WWW-Authenticate
     await step('Unauthenticated /api/mcp returns 401 with WWW-Authenticate discovery header', async () => {
-      const unauth = await reqJson(port, '/api/mcp', {
+      const unauth = await reqJson(app, '/api/mcp', {
         method: 'POST',
         body: { jsonrpc: '2.0', id: 1, method: 'initialize' },
       });
@@ -141,10 +187,10 @@ async function run() {
       assert.ok(String(unauth.headers['www-authenticate'] || '').includes('oauth-protected-resource'));
     });
 
-    // 3. Dynamic Client Registration + PKCE Authorize + Token Exchange
+    // 4. Dynamic Client Registration + PKCE Authorize + Token Exchange
     let oauthToken = '';
     await step('OAuth Dynamic Client Registration + PKCE S256 Authorize + Token Exchange', async () => {
-      const reg = await reqJson(port, '/api/mcp/oauth/register', {
+      const reg = await reqJson(app, '/api/mcp/oauth/register', {
         method: 'POST',
         body: {
           client_name: 'E2E Test MCP Connector',
@@ -157,7 +203,7 @@ async function run() {
       const verifier = crypto.randomBytes(32).toString('base64url');
       const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
 
-      const authRes = await reqJson(port, '/api/mcp/oauth/authorize', {
+      const authRes = await reqJson(app, '/api/mcp/oauth/authorize', {
         method: 'POST',
         body: {
           client_id: reg.json.client_id,
@@ -171,7 +217,7 @@ async function run() {
       assert.equal(authRes.status, 200);
       assert.ok(authRes.json.code);
 
-      const tokenRes = await reqJson(port, '/api/mcp/oauth/token', {
+      const tokenRes = await reqJson(app, '/api/mcp/oauth/token', {
         method: 'POST',
         body: {
           grant_type: 'authorization_code',
@@ -185,10 +231,11 @@ async function run() {
       oauthToken = tokenRes.json.access_token;
     });
 
-    // 4. MCP initialize, tools/list, resources/read
-    await step('MCP Streamable HTTP initialize, tools/list, and resources/read', async () => {
-      const authHeader = { Authorization: `Bearer ${oauthToken}` };
-      const init = await reqJson(port, '/api/mcp', {
+    const authHeader = { Authorization: `Bearer ${oauthToken}` };
+
+    // 5. MCP initialize, tools/list (all 11 upgraded tools), resources/read
+    await step('MCP initialize, tools/list exposes all 32 tools including all 11 upgraded tools, and resources/read', async () => {
+      const init = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: { jsonrpc: '2.0', id: 1, method: 'initialize' },
@@ -197,18 +244,33 @@ async function run() {
       assert.equal(init.json.result.protocolVersion, '2025-03-26');
       assert.ok(init.headers['mcp-session-id']);
 
-      const list = await reqJson(port, '/api/mcp', {
+      const list = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: { jsonrpc: '2.0', id: 2, method: 'tools/list' },
       });
       assert.equal(list.status, 200);
-      assert.equal(list.json.result.tools.length, 22);
       const toolNames = list.json.result.tools.map((t) => t.name);
-      assert.ok(toolNames.includes('send_whatsapp_media'), 'send_whatsapp_media must be exposed via MCP');
-      assert.ok(toolNames.includes('send_whatsapp_message'), 'send_whatsapp_message must be exposed via MCP');
+      assert.equal(toolNames.length, 32, `Expected 32 MCP tools, got ${toolNames.length}`);
 
-      const resRead = await reqJson(port, '/api/mcp', {
+      const requiredUpgradedTools = [
+        'get_recent_messages',
+        'get_facebook_comments',
+        'get_instagram_dms',
+        'get_conversation_history',
+        'send_whatsapp_text',
+        'send_whatsapp_media',
+        'get_message_delivery_status',
+        'search_live_flights',
+        'get_flight_quote',
+        'get_ad_campaign_details',
+        'request_ad_campaign_change',
+      ];
+      for (const name of requiredUpgradedTools) {
+        assert.ok(toolNames.includes(name), `Missing required MCP tool: ${name}`);
+      }
+
+      const resRead = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: {
@@ -222,11 +284,236 @@ async function run() {
       assert.ok(resRead.json.result.contents[0].text.includes('Guruji Travel'));
     });
 
-    // 5. MCP Read & Write Tools + Unverified Memory Enforcement
-    await step('MCP Read tools & Write tools (external agent memory starts unverified)', async () => {
-      const authHeader = { Authorization: `Bearer ${oauthToken}` };
+    // 6. Real-time Webhooks -> Messaging Read Tools & Delivery Status Tracking
+    await step('Real-time webhook events flow into get_recent_messages, get_facebook_comments, get_instagram_dms, get_conversation_history, and delivery status', async () => {
+      await recordIncomingWebhookEvent({
+        channel: 'whatsapp',
+        eventType: 'message',
+        eventId: 'wamid.e2e_inbound_001',
+        conversationId: 'wa:8878933778',
+        phone: '918878933778',
+        senderId: '918878933778',
+        senderName: 'Synthetic Test Lead',
+        text: 'Need YEG to DEL return flight for May 15 to June 10',
+      });
+      await recordIncomingWebhookEvent({
+        channel: 'facebook',
+        eventType: 'comment',
+        eventId: 'fb_cmt_e2e_001',
+        conversationId: 'fb:post_999',
+        senderId: 'fb_user_42',
+        senderName: 'Harpreet Test',
+        text: 'What is the Edmonton to Amritsar fare?',
+      });
+      await recordIncomingWebhookEvent({
+        channel: 'instagram',
+        eventType: 'dm',
+        eventId: 'ig_dm_e2e_001',
+        conversationId: 'ig:ig_user_77',
+        senderId: 'ig_user_77',
+        senderName: 'Simran Test',
+        text: 'Do you have Super Visa insurance quotes?',
+      });
 
-      const profileCall = await reqJson(port, '/api/mcp', {
+      const recent = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 20,
+          method: 'tools/call',
+          params: { name: 'get_recent_messages', arguments: { channel: 'all', limit: 10 } },
+        },
+      });
+      assert.equal(recent.status, 200);
+      assert.equal(recent.json.result.structuredContent.ok, true);
+      assert.ok(recent.json.result.structuredContent.count >= 3);
+      assert.ok(recent.json.result.structuredContent.timestamp);
+
+      const fb = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 21,
+          method: 'tools/call',
+          params: { name: 'get_facebook_comments', arguments: { limit: 10 } },
+        },
+      });
+      assert.equal(fb.status, 200);
+      assert.ok(fb.json.result.structuredContent.comments.some((c) => c.id === 'fb_cmt_e2e_001'));
+
+      const ig = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 22,
+          method: 'tools/call',
+          params: { name: 'get_instagram_dms', arguments: { limit: 10 } },
+        },
+      });
+      assert.equal(ig.status, 200);
+      assert.ok(ig.json.result.structuredContent.dms.some((m) => m.id === 'ig_dm_e2e_001'));
+
+      const hist = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 23,
+          method: 'tools/call',
+          params: { name: 'get_conversation_history', arguments: { conversation_id: 'wa:8878933778' } },
+        },
+      });
+      assert.equal(hist.status, 200);
+      assert.equal(hist.json.result.structuredContent.ok, true);
+      assert.ok(hist.json.result.structuredContent.count >= 1);
+
+      await recordMessageDeliveryStatus({
+        messageId: 'wamid.e2e_outbound_999',
+        phone: '918878933778',
+        status: 'delivered',
+        timestamp: new Date().toISOString(),
+      });
+      const delivery = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 24,
+          method: 'tools/call',
+          params: { name: 'get_message_delivery_status', arguments: { message_id: 'wamid.e2e_outbound_999' } },
+        },
+      });
+      assert.equal(delivery.status, 200);
+      assert.equal(delivery.json.result.structuredContent.ok, true);
+      assert.equal(delivery.json.result.structuredContent.delivery_status, 'delivered');
+      assert.equal(delivery.json.result.structuredContent.message_id, 'wamid.e2e_outbound_999');
+    });
+
+    // 7. Duplicate-Reply Prevention Between Gemini and Dot
+    await step('Reply coordinator prevents duplicate WhatsApp replies between Gemini and Dot', async () => {
+      const claim = claimReplySlot({
+        channel: 'whatsapp',
+        conversationKey: '8878933778',
+        responder: 'gemini',
+        cooldownMs: 60_000,
+      });
+      assert.equal(claim.allowed, true);
+
+      const dotSend = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 25,
+          method: 'tools/call',
+          params: {
+            name: 'send_whatsapp_text',
+            arguments: { phone: '+91 8878933778', message: 'Duplicate reply test' },
+          },
+        },
+      });
+      assert.equal(dotSend.status, 200);
+      assert.equal(dotSend.json.result.structuredContent.ok, false);
+      assert.equal(dotSend.json.result.structuredContent.skipped, true);
+      assert.equal(dotSend.json.result.structuredContent.locked_by, 'gemini');
+    });
+
+    // 8. Live Flight Search (No Invented Fares) & Flight Quote Retrieval
+    await step('search_live_flights and get_flight_quote return structured quote IDs without inventing fares', async () => {
+      const prevSerp = process.env.SERPAPI_API_KEY;
+      delete process.env.SERPAPI_API_KEY;
+      try {
+        const searchRes = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 26,
+            method: 'tools/call',
+            params: {
+              name: 'search_live_flights',
+              arguments: {
+                origin: 'YEG',
+                destination: 'DEL',
+                dates: { departure_date: '2027-05-15', return_date: '2027-06-10' },
+                passengers: 2,
+                cabin: 'economy',
+              },
+            },
+          },
+        });
+        assert.equal(searchRes.status, 200);
+        const sc = searchRes.json.result.structuredContent;
+        assert.equal(sc.ok, false, 'Must not report ok=true when live fare API is unconfigured');
+        assert.ok(sc.quote_id.startsWith('gtq_'));
+        assert.equal(sc.status, 'needs_gds_lookup');
+        assert.equal(sc.offers.length, 0, 'Must never invent synthetic flight fares when live API is unconfigured');
+
+        const fetchRes = await reqJson(app, '/api/mcp', {
+          method: 'POST',
+          headers: authHeader,
+          body: {
+            jsonrpc: '2.0',
+            id: 27,
+            method: 'tools/call',
+            params: { name: 'get_flight_quote', arguments: { quote_id: sc.quote_id } },
+          },
+        });
+        assert.equal(fetchRes.status, 200);
+        assert.equal(fetchRes.json.result.structuredContent.ok, true);
+        assert.equal(fetchRes.json.result.structuredContent.quote.quote_id, sc.quote_id);
+      } finally {
+        if (prevSerp !== undefined) process.env.SERPAPI_API_KEY = prevSerp;
+      }
+    });
+
+    // 9. Ad Campaign Details & Approval-Gated Campaign Changes
+    await step('get_ad_campaign_details and request_ad_campaign_change enforce owner approval queue', async () => {
+      const adDetails = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 28,
+          method: 'tools/call',
+          params: { name: 'get_ad_campaign_details', arguments: { campaign_id: 'cmp_yeg_del_summer' } },
+        },
+      });
+      assert.equal(adDetails.status, 200);
+      assert.equal(adDetails.json.result.structuredContent.campaign_id, 'cmp_yeg_del_summer');
+      assert.ok(adDetails.json.result.structuredContent.timestamp);
+
+      const adChange = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 29,
+          method: 'tools/call',
+          params: {
+            name: 'request_ad_campaign_change',
+            arguments: {
+              campaign_id: 'cmp_yeg_del_summer',
+              changes: { daily_budget_cad: 75, status: 'PAUSED', reason: 'High CPA on broad match ad set' },
+            },
+          },
+        },
+      });
+      assert.equal(adChange.status, 200);
+      const ac = adChange.json.result.structuredContent;
+      assert.equal(ac.ok, true);
+      assert.equal(ac.queued_for_approval, true);
+      assert.equal(ac.status, 'pending');
+      assert.ok(ac.approval_id);
+      createdIds.approvalIds.push(ac.approval_id);
+    });
+
+    // 10. MCP Read & Write Tools + Unverified Memory Enforcement
+    await step('MCP Read tools & Write tools (external agent memory starts unverified)', async () => {
+      const profileCall = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: {
@@ -240,7 +527,7 @@ async function run() {
       assert.equal(profileCall.json.result.structuredContent.ok, true);
       assert.equal(profileCall.json.result.structuredContent.profile.timezone, 'America/Edmonton');
 
-      const memCall = await reqJson(port, '/api/mcp', {
+      const memCall = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: {
@@ -262,31 +549,9 @@ async function run() {
       const savedMem = memCall.json.result.structuredContent.memory;
       assert.equal(savedMem.verified, false, 'External agent facts must remain unverified');
       createdIds.memoryIds.push(savedMem.id);
-
-      const approvalCall = await reqJson(port, '/api/mcp', {
-        method: 'POST',
-        headers: authHeader,
-        body: {
-          jsonrpc: '2.0',
-          id: 6,
-          method: 'tools/call',
-          params: {
-            name: 'request_sensitive_approval',
-            arguments: {
-              action_type: 'publish_post',
-              title: 'E2E Test Publish Approval',
-              summary: 'Verify owner approval queue blocks autonomous publishing.',
-              payload: { channel: 'instagram' },
-            },
-          },
-        },
-      });
-      assert.equal(approvalCall.status, 200);
-      assert.equal(approvalCall.json.result.structuredContent.approval.status, 'pending');
-      createdIds.approvalIds.push(approvalCall.json.result.structuredContent.approval.id);
     });
 
-    // 6. RBAC Scope Enforcement + Pause & Revoke Kill-Switch
+    // 11. RBAC Scope Enforcement + Pause & Revoke Kill-Switch
     await step('RBAC blocks read-only agent from write/schedule; Pause & Revoke immediately block access', async () => {
       const roCred = await createAgentCredential({
         clientId: DEFAULT_CLIENT_ID,
@@ -299,7 +564,7 @@ async function run() {
 
       const roHeader = { Authorization: `Bearer ${roCred.access_token}` };
 
-      const roList = await reqJson(port, '/api/mcp', {
+      const roList = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: roHeader,
         body: { jsonrpc: '2.0', id: 7, method: 'tools/list' },
@@ -307,7 +572,7 @@ async function run() {
       assert.equal(roList.status, 200);
       assert.ok(roList.json.result.tools.every((t) => t.description.startsWith('[scope:read]')));
 
-      const deniedWrite = await reqJson(port, '/api/mcp', {
+      const deniedWrite = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: roHeader,
         body: {
@@ -322,33 +587,36 @@ async function run() {
       });
       assert.equal(deniedWrite.status, 403);
 
-      await reqJson(port, `/api/jarvis/agents/${roCred.id}`, {
+      await reqJson(app, `/api/jarvis/agents/${roCred.id}`, {
         method: 'PATCH',
+        headers: ownerCookieHeader,
         body: { status: 'paused' },
       });
-      const pausedCall = await reqJson(port, '/api/mcp', {
+      const pausedCall = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: roHeader,
         body: { jsonrpc: '2.0', id: 9, method: 'initialize' },
       });
       assert.equal(pausedCall.status, 403);
 
-      await reqJson(port, `/api/jarvis/agents/${roCred.id}`, {
+      await reqJson(app, `/api/jarvis/agents/${roCred.id}`, {
         method: 'PATCH',
+        headers: ownerCookieHeader,
         body: { status: 'active' },
       });
-      const resumedCall = await reqJson(port, '/api/mcp', {
+      const resumedCall = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: roHeader,
         body: { jsonrpc: '2.0', id: 10, method: 'initialize' },
       });
       assert.equal(resumedCall.status, 200);
 
-      await reqJson(port, `/api/jarvis/agents/${roCred.id}`, {
+      await reqJson(app, `/api/jarvis/agents/${roCred.id}`, {
         method: 'PATCH',
+        headers: ownerCookieHeader,
         body: { status: 'revoked' },
       });
-      const revokedCall = await reqJson(port, '/api/mcp', {
+      const revokedCall = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: roHeader,
         body: { jsonrpc: '2.0', id: 11, method: 'initialize' },
@@ -356,7 +624,7 @@ async function run() {
       assert.equal(revokedCall.status, 403);
     });
 
-    // 7. Client Isolation
+    // 12. Client Isolation
     await step('Client isolation prevents cross-tenant memory leakage', async () => {
       const otherClientCred = await createAgentCredential({
         clientId: 'isolated_test_client_xyz',
@@ -367,7 +635,7 @@ async function run() {
       });
       createdIds.credentialIds.push(otherClientCred.id);
 
-      const otherMem = await reqJson(port, '/api/jarvis/memory', {
+      const otherMem = await reqJson(app, '/api/jarvis/memory', {
         headers: { Authorization: `Bearer ${otherClientCred.access_token}` },
       });
       assert.equal(otherMem.status, 200);
@@ -378,11 +646,9 @@ async function run() {
       );
     });
 
-    // 8. Scheduler: Consent-Checked Lead Follow-Up + Auto-Cancel + Duplicate Guard
+    // 13. Scheduler: Consent-Checked Lead Follow-Up + Auto-Cancel + Duplicate Guard
     await step('Durable scheduler enforces lead follow-up consent, auto-cancel, and duplicate prevention', async () => {
-      const authHeader = { Authorization: `Bearer ${oauthToken}` };
-
-      const noConsent = await reqJson(port, '/api/mcp', {
+      const noConsent = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: {
@@ -402,7 +668,7 @@ async function run() {
       });
       assert.equal(noConsent.status, 400);
 
-      const withConsent = await reqJson(port, '/api/mcp', {
+      const withConsent = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
         body: {
@@ -459,9 +725,9 @@ async function run() {
       assert.equal(secondRun.skipped, true, 'Duplicate guard must skip second non-forced run on same local day');
     });
 
-    // 9. Audit Log Verification
+    // 14. Audit Log Verification
     await step('Audit log captures executed and denied tool calls without exposing secrets', async () => {
-      const auditRes = await reqJson(port, '/api/jarvis/audit?limit=40');
+      const auditRes = await reqJson(app, '/api/jarvis/audit?limit=40', { headers: ownerCookieHeader });
       assert.equal(auditRes.status, 200);
       assert.ok((auditRes.json.logs || []).length >= 2);
       const rawAudit = JSON.stringify(auditRes.json.logs);

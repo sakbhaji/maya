@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { processMetaWebhookPayload } from '../services/metaAutoReply.js';
 import { handleIncomingWhatsAppWebhook } from './whatsapp.js';
 import { isTriggerConfigured, triggerTask } from '../services/triggerClient.js';
+import { claimReplySlot, recordIncomingWebhookEvent } from '../services/replyCoordinator.js';
 
 const router = express.Router();
 
@@ -62,6 +63,43 @@ router.post('/', async (req, res) => {
     console.log(
       `[Meta Webhook] Received object=${objectType} entry=${entryId} changes=${changes.length} messaging=${messaging.length}`
     );
+    const ch = String(objectType).toLowerCase().includes('instagram') ? 'instagram' : 'facebook';
+    for (const m of messaging) {
+      const txt = m?.message?.text || '';
+      const mid = m?.message?.mid || '';
+      const sid = m?.sender?.id || '';
+      if (txt && sid) {
+        claimReplySlot({ channel: ch, eventId: mid, conversationKey: sid, responder: 'gemini' });
+        void recordIncomingWebhookEvent({
+          channel: ch,
+          eventType: 'dm',
+          eventId: mid,
+          conversationId: `${ch === 'instagram' ? 'ig' : 'fb'}:${sid}`,
+          senderId: sid,
+          text: txt,
+          handledBy: 'gemini',
+        });
+      }
+    }
+    for (const c of changes) {
+      const val = c?.value || {};
+      const txt = val.message || val.text || '';
+      const cid = val.comment_id || val.id || '';
+      const sid = val.from?.id || '';
+      if (txt) {
+        claimReplySlot({ channel: ch, eventId: cid, conversationKey: sid || cid, responder: 'gemini' });
+        void recordIncomingWebhookEvent({
+          channel: ch,
+          eventType: c.field || 'comment',
+          eventId: cid,
+          conversationId: `${ch === 'instagram' ? 'ig' : 'fb'}:${sid || cid}`,
+          senderName: val.from?.name || val.from?.username || '',
+          senderId: sid,
+          text: txt,
+          handledBy: 'gemini',
+        });
+      }
+    }
   }
 
   // Optional event-driven handoff to Trigger.dev (only when explicitly enabled; falls back cleanly to direct execution)
