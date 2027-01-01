@@ -17,6 +17,7 @@
 const FLOW_SESSION_TTL_MS = 45 * 60 * 1000; // 45 minutes of inactivity resets flow cleanly
 
 let flowEnabled = true;
+let strictButtonMode = true; // Pure button/list flow: never let AI interrupt customer flows
 const activeSessions = new Map(); // tail10 -> { nodeKey, vars, serviceCategory, selectedOption, updatedAt }
 
 export const GURUJI_FLOW_CONFIG = {
@@ -51,8 +52,8 @@ export const GURUJI_FLOW_NODES = {
     node_type: 'send_list',
     config: {
       header_text: 'Guruji Travel (Canada)',
-      text: 'Welcome to Guruji Travel (gurujitravel.ca)! You can type or send a voice note in English, हिन्दी, ਪੰਜਾਬੀ, Hinglish, or Roman Punjabi — or pick a service below:',
-      footer_text: 'Prices in CAD • Type menu anytime',
+      text: 'Welcome to Guruji Travel (gurujitravel.ca)! Please tap "Browse Services" below and choose what you need:',
+      footer_text: 'Prices in CAD • Button Menu',
       button_label: 'Browse Services',
       sections: [
         {
@@ -398,6 +399,15 @@ export function setWhatsAppFlowEnabled(enabled) {
   return flowEnabled;
 }
 
+export function isStrictButtonMode() {
+  return strictButtonMode;
+}
+
+export function setStrictButtonMode(enabled) {
+  strictButtonMode = Boolean(enabled);
+  return strictButtonMode;
+}
+
 export function getWhatsAppFlowOverview() {
   const now = Date.now();
   const sessions = [];
@@ -415,6 +425,7 @@ export function getWhatsAppFlowOverview() {
   }
   return {
     enabled: flowEnabled,
+    strictButtonMode,
     flow: GURUJI_FLOW_CONFIG,
     nodeCount: Object.keys(GURUJI_FLOW_NODES).length,
     nodes: GURUJI_FLOW_NODES,
@@ -662,7 +673,34 @@ export function processWhatsAppFlowTurn({
     };
   }
 
-  // 4. First inbound message OR trigger keyword when not in an active flow
+  // 4. In strict button-only mode, NEVER let AI jump in between menu steps
+  if (strictButtonMode) {
+    if (session && ['send_list', 'send_buttons'].includes(GURUJI_FLOW_NODES[session.nodeKey]?.node_type)) {
+      activeSessions.set(phoneKey, { ...session, updatedAt: now });
+      return {
+        handled: true,
+        nodeKey: session.nodeKey,
+        completed: false,
+        outbound: buildWhatsAppFlowMessage(session.nodeKey, session.vars || {}),
+      };
+    }
+    // No active session (new OR returning customer) -> always start from main_menu buttons/list
+    activeSessions.set(phoneKey, {
+      nodeKey: 'main_menu',
+      vars: {},
+      selectedOption: null,
+      serviceInterest: null,
+      updatedAt: now,
+    });
+    return {
+      handled: true,
+      nodeKey: 'main_menu',
+      completed: false,
+      outbound: buildWhatsAppFlowMessage('main_menu', {}),
+    };
+  }
+
+  // 5. Fallback (only when strictButtonMode is disabled): First inbound OR trigger keyword
   if (!session && (isFirstInbound || matchesTriggerKeyword(cleanText))) {
     activeSessions.set(phoneKey, {
       nodeKey: 'main_menu',
