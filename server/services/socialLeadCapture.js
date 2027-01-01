@@ -508,6 +508,48 @@ function sanitizeTemplateParam(value, maxLen = 120) {
 }
 
 /**
+ * Render the exact body text displayed by Meta for the approved `new_travel_enquiry_alert` (`en`) template
+ * so the CRM Inbox matches what Pankaj Ji receives on WhatsApp.
+ */
+function renderOwnerAlertTemplateBody({
+  templateName = 'new_travel_enquiry_alert',
+  language = 'en',
+  client = '-',
+  channel = '-',
+  route = '-',
+  dates = '-',
+  travellers = '-',
+  contact = '-',
+  notes = '-',
+} = {}) {
+  if (templateName === 'new_travel_enquiry_alert' && language === 'en') {
+    return [
+      'New Travel Enquiry Received',
+      '',
+      `Client: ${client}`,
+      `Channel: ${channel}`,
+      `Route: ${route}`,
+      `Dates: ${dates}`,
+      `Travellers: ${travellers}`,
+      `Contact: ${contact}`,
+      `Notes: ${notes}`,
+      '',
+      'Please review and share the best available quote so the team can follow up.',
+    ].join('\n');
+  }
+  return [
+    `[Template: ${templateName} (${language})]`,
+    `Client: ${client}`,
+    `Channel: ${channel}`,
+    `Route: ${route}`,
+    `Dates: ${dates}`,
+    `Travellers: ${travellers}`,
+    `Contact: ${contact}`,
+    `Notes: ${notes}`,
+  ].join('\n');
+}
+
+/**
  * Send an automated WhatsApp template alert to Office/Owner WhatsApp
  * (defaults to Pankaj Ji's Office WhatsApp +1 587-306-2221, or dynamic override in Supabase).
  * Strictly uses `new_travel_enquiry_alert` with language `en` (English, ID 2618006078676782).
@@ -590,7 +632,7 @@ export async function sendOwnerLeadAlert({
         .eq('direction', 'Outbound')
         .neq('delivery_status', 'Failed')
         .ilike('phone_number', `%${ownerDigits.slice(-10)}%`)
-        .ilike('message_text', '%[Owner Alert%')
+        .or('message_text.ilike.%[Owner Alert%,message_text.ilike.%New Travel Enquiry Received%')
         .gte('created_at', sinceIso);
       if (customerTail10.length === 10) {
         query = query.ilike('message_text', `%${customerTail10}%`);
@@ -692,15 +734,26 @@ export async function sendOwnerLeadAlert({
 
     const messageId = data?.messages?.[0]?.id || null;
     const messageStatus = data?.messages?.[0]?.message_status || 'accepted';
+    const renderedTemplateBody = renderOwnerAlertTemplateBody({
+      templateName,
+      language: resolvedLang,
+      client: clientParam,
+      channel: channelParam,
+      route: routeParam,
+      dates: datesParam,
+      travellers: travellersParam,
+      contact: contactParam,
+      notes: notesParam,
+    });
     if (supabase) {
       try {
         await supabase.from('whatsapp_messages').insert({
           wa_message_id: messageId,
           phone_number: `+${ownerDigits}`,
-          client_name: 'Pankaj Ji (Office Alert)',
+          client_name: 'Pankaj Ji (Office Alerts)',
           lead_id: null,
           direction: 'Outbound',
-          message_text: `[Owner Alert | ${templateName} (${resolvedLang})] ${clientParam} | ${channelParam} | ${routeParam} | ${datesParam} | ${travellersParam} | ${contactParam} | ${notesParam}`.slice(0, 1000),
+          message_text: renderedTemplateBody,
           replied_by_maya: true,
           delivery_status: 'Sent',
         });

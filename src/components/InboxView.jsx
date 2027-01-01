@@ -389,6 +389,22 @@ export function InboxView({ onDataMutated, onAskAI }) {
                         <span className="font-medium">{isOut ? m.senderLabel : selected.clientName}</span>
                         <span>·</span>
                         <span>{formatMessageTime(m.timestamp)}</span>
+                        {isOut && m.deliveryStatus && (
+                          <>
+                            <span>·</span>
+                            <span
+                              className={
+                                String(m.deliveryStatus).toLowerCase() === 'failed'
+                                  ? 'text-red-600 font-medium'
+                                  : String(m.deliveryStatus).toLowerCase() === 'read'
+                                  ? 'text-emerald-600 font-medium'
+                                  : ''
+                              }
+                            >
+                              {m.deliveryStatus}
+                            </span>
+                          </>
+                        )}
                       </div>
                       <div
                         className={`max-w-[78%] rounded-[16px] px-3.5 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words ${

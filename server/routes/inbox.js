@@ -257,18 +257,30 @@ router.get('/conversations', async (req, res) => {
     const statusFilter = String(req.query.status || 'all').toLowerCase();
     const searchQuery = String(req.query.search || '').trim().toLowerCase();
 
-    const [{ data: leads, error: leadsErr }, { data: waMsgs, error: waErr }] = await Promise.all([
+    const [{ data: leads, error: leadsErr }, { data: waMsgsDesc, error: waErr }] = await Promise.all([
       supabase.from('leads').select('*').order('created_at', { ascending: false }).limit(150),
-      supabase.from('whatsapp_messages').select('*').order('created_at', { ascending: true }).limit(400),
+      supabase.from('whatsapp_messages').select('*').order('created_at', { ascending: false }).limit(500),
     ]);
 
     if (leadsErr) throw new Error(leadsErr.message);
     if (waErr) throw new Error(waErr.message);
 
+    // Reverse to chronological order while guaranteeing we always keep the latest 500 messages
+    const waMsgs = (waMsgsDesc || []).slice().reverse();
+
+    const officeAlertTail = phoneTail10(config.officeAlertWhatsAppNumber || '+15873062221');
+    const ownerPersonalTail = phoneTail10(config.ownerWhatsAppNumber || '+14168274163');
+    const resolveCanonicalWaName = (tail, fallbackName) => {
+      if (tail && (tail === officeAlertTail || tail === '5873062221')) return 'Pankaj Ji (Office Alerts)';
+      if (tail && (tail === ownerPersonalTail || tail === '4168274163')) return 'Pankaj Ji (Owner)';
+      if (tail === '7802632221') return 'Pankaj Ji (Office WhatsApp)';
+      return fallbackName;
+    };
+
     // Group WhatsApp messages by lead_id and by phone tail10
     const waByLeadId = new Map();
     const waByPhone = new Map();
-    for (const m of waMsgs || []) {
+    for (const m of waMsgs) {
       const msgObj = {
         id: `wa_${m.id}`,
         direction: m.direction === 'Outbound' ? 'out' : 'in',
@@ -290,10 +302,12 @@ router.get('/conversations', async (req, res) => {
         if (!waByPhone.has(tail)) {
           waByPhone.set(tail, {
             phone: m.phone_number,
-            clientName: m.client_name || m.phone_number,
+            clientName: resolveCanonicalWaName(tail, m.client_name || m.phone_number),
             leadId: m.lead_id || null,
             messages: [],
           });
+        } else if (m.client_name) {
+          waByPhone.get(tail).clientName = resolveCanonicalWaName(tail, m.client_name);
         }
         waByPhone.get(tail).messages.push(msgObj);
       }
