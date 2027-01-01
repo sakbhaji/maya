@@ -124,9 +124,12 @@ export function isPublicApiPath(req) {
   ) {
     return true;
   }
-  // 6. Public poster image fetch & invoice PDF fetch (required by Meta WhatsApp / Instagram Graph API servers)
+  // 6. Public poster image fetch, invoice PDF fetch, & HMAC-signed shareable quote links
   if (req.method === 'GET' && p.startsWith('/api/posters/')) return true;
   if (req.method === 'GET' && /^\/api\/invoices\/[^/]+\/pdf$/i.test(p)) return true;
+  if (req.method === 'GET' && /^\/api\/quotes\/[^/]+\/public$/i.test(p)) return true;
+  if (req.method === 'GET' && /^\/api\/quotes\/[^/]+\/pdf$/i.test(p)) return true;
+  if (req.method === 'POST' && /^\/api\/quotes\/[^/]+\/public-accept$/i.test(p)) return true;
   // 7. Token-signed private asset fetch (enforces ?token= inside route)
   if (req.method === 'GET' && p.startsWith('/api/jarvis/assets/')) return true;
   // 8. Durable scheduler cron tick (enforces CRON_SECRET inside route)

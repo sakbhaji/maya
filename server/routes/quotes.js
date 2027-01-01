@@ -5,6 +5,14 @@ import { supabase } from '../supabaseClient.js';
 import { searchCheapestFlights } from '../services/flightSearch.js';
 import { buildDailyOwnerReport, sendDailyOwnerReport } from '../services/dailyReportService.js';
 import { cancelPendingLeadFollowups } from '../services/agentScheduler.js';
+import { sendOwnerLeadAlert } from '../services/socialLeadCapture.js';
+import {
+  buildQuotePdfBuffer,
+  buildQuoteShareUrls,
+  renderQuotePublicHtml,
+  verifyQuoteAccessToken,
+} from '../services/quoteDocumentService.js';
+import { parseCookies, verifyOwnerSessionToken } from '../middleware/authGuard.js';
 import { sendWhatsAppText } from './whatsapp.js';
 
 const router = express.Router();
@@ -56,7 +64,7 @@ function normalizeOptions(rawOptions = [], currency = 'CAD') {
     .filter((o) => o.airline || o.sellPrice > 0);
 }
 
-export function formatQuoteWhatsAppMessage(quote) {
+export function formatQuoteWhatsAppMessage(quote, { shareUrl = '' } = {}) {
   const firstName = String(quote.client_name || 'there').trim().split(/\s+/)[0] || 'there';
   const pax = Math.max(1, Number(quote.passengers || 1));
   const opts = Array.isArray(quote.options_json) ? quote.options_json : [];
@@ -82,6 +90,9 @@ export function formatQuoteWhatsAppMessage(quote) {
     );
   });
 
+  if (shareUrl) {
+    lines.push(`📄 Compare options, download PDF & hold your seat:\n${shareUrl}`, '');
+  }
   if (quote.valid_until) {
     lines.push(`⏳ Fares subject to seat availability (valid until ${String(quote.valid_until).slice(0, 10)}).`);
   } else {
@@ -303,6 +314,158 @@ router.delete('/:id', async (req, res) => {
   }
 });
 
+function getReqOrigin(req) {
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+  const host = req.get('x-forwarded-host') || req.get('host');
+  return host ? `${proto}://${host}` : '';
+}
+
+function hasValidDashboardCookie(req) {
+  try {
+    const cookies = parseCookies(req.headers.cookie || '');
+    return Boolean(verifyOwnerSessionToken(cookies.gt_session));
+  } catch {
+    return false;
+  }
+}
+
+// GET /api/quotes/:id/share-links — Authenticated helper returning signed public URL & PDF URL
+router.get('/:id/share-links', async (req, res) => {
+  try {
+    const { quote } = await getQuoteById(req.params.id);
+    if (!quote) return res.status(404).json({ ok: false, error: 'Quote not found.' });
+    const urls = buildQuoteShareUrls(quote, getReqOrigin(req));
+    return res.json({ ok: true, quote_ref: quote.quote_ref, ...urls });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/quotes/:id/public?sig=... — Public branded HTML comparison page (HMAC-signed, zero agency margins exposed)
+router.get('/:id/public', async (req, res) => {
+  try {
+    const sig = String(req.query.sig || '');
+    if (!verifyQuoteAccessToken(req.params.id, sig)) {
+      return res.status(403).send('Invalid or expired quote link.');
+    }
+    const { quote } = await getQuoteById(req.params.id);
+    if (!quote) return res.status(404).send('Quote not found.');
+    const urls = buildQuoteShareUrls(quote, getReqOrigin(req));
+    const html = renderQuotePublicHtml(quote, {
+      pdfUrl: urls.pdfUrl,
+      acceptUrl: urls.acceptUrl,
+      acceptedBanner: req.query.accepted === '1',
+      errorBanner: req.query.error ? String(req.query.error) : '',
+    });
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(html);
+  } catch (err) {
+    return res.status(500).send(err.message || 'Could not load quote.');
+  }
+});
+
+// GET /api/quotes/:id/pdf?sig=... — Branded binary PDF (allowed with valid ?sig= OR authenticated dashboard session)
+router.get('/:id/pdf', async (req, res) => {
+  try {
+    const sig = String(req.query.sig || '');
+    const allowed = verifyQuoteAccessToken(req.params.id, sig) || hasValidDashboardCookie(req);
+    if (!allowed) {
+      return res.status(403).json({ ok: false, error: 'Valid quote signature or login session required.' });
+    }
+    const { quote } = await getQuoteById(req.params.id);
+    if (!quote) return res.status(404).send('Quote not found.');
+    const pdfBuffer = buildQuotePdfBuffer(quote);
+    const safeRef = String(quote.quote_ref || 'quote').replace(/[^a-zA-Z0-9_-]/g, '');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="Guruji-Travel-${safeRef}.pdf"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(pdfBuffer);
+  } catch (err) {
+    return res.status(500).send(err.message || 'Could not generate quote PDF.');
+  }
+});
+
+// POST /api/quotes/:id/public-accept?sig=... — Client 1-click "Hold Option" (updates quote + alerts Pankaj Ji on WhatsApp)
+router.post('/:id/public-accept', express.urlencoded({ extended: false }), async (req, res) => {
+  const wantsJson = String(req.headers.accept || '').includes('application/json') && !req.is('application/x-www-form-urlencoded');
+  try {
+    const sig = String(req.query.sig || '');
+    if (!verifyQuoteAccessToken(req.params.id, sig)) {
+      return wantsJson
+        ? res.status(403).json({ ok: false, error: 'Invalid or expired quote signature.' })
+        : res.status(403).send('Invalid or expired quote link.');
+    }
+    const { quote, tableReady } = await getQuoteById(req.params.id);
+    if (!quote) {
+      return wantsJson
+        ? res.status(404).json({ ok: false, error: 'Quote not found.' })
+        : res.status(404).send('Quote not found.');
+    }
+    const opts = Array.isArray(quote.options_json) ? quote.options_json : [];
+    if (opts.length === 0) {
+      return wantsJson
+        ? res.status(400).json({ ok: false, error: 'No quote options available yet.' })
+        : res.redirect(303, `/api/quotes/${encodeURIComponent(quote.id)}/public?sig=${encodeURIComponent(sig)}&error=${encodeURIComponent('No options available yet.')}`);
+    }
+    const rawIdx = Number(req.body?.optionIndex ?? 0);
+    const idx = Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < opts.length ? rawIdx : 0;
+    const urls = buildQuoteShareUrls(quote, getReqOrigin(req));
+
+    if (quote.status === 'Accepted') {
+      return wantsJson
+        ? res.json({ ok: true, alreadyAccepted: true, quote })
+        : res.redirect(303, `${urls.shareUrl}&accepted=1`);
+    }
+
+    const chosen = opts[idx];
+    const stamp = new Date().toISOString();
+    const clientNote = String(req.body?.clientNote || '').trim().slice(0, 240);
+    const acceptanceLine = `[${stamp}] Client requested hold on Option ${idx + 1}: ${chosen.airline || 'Option'} (${chosen.currency || quote.currency} $${Number(chosen.sellPrice || 0).toFixed(2)}/pax)${clientNote ? ` | Note: ${clientNote}` : ''}`;
+    const updatedNotes = [quote.notes, acceptanceLine].filter(Boolean).join('\n');
+
+    const updated = await patchQuoteById(
+      req.params.id,
+      {
+        status: 'Accepted',
+        selected_option_index: idx,
+        notes: updatedNotes,
+      },
+      tableReady
+    );
+
+    // Best-effort owner WhatsApp alert via approved new_travel_enquiry_alert (en)
+    if (isWhatsAppConfigured) {
+      try {
+        await sendOwnerLeadAlert({
+          leadId: quote.lead_id || null,
+          clientName: quote.client_name,
+          channel: `Quote Accepted (${quote.quote_ref})`,
+          route: [quote.origin_city, quote.destination].filter(Boolean).join(' → ') || quote.destination,
+          travelMonth: quote.travel_date || 'See quote',
+          travellers: `${Math.max(1, Number(quote.passengers || 1))} — Option ${idx + 1}`,
+          phone: quote.phone || 'See CRM',
+          notes: `CLIENT SELECTED OPTION ${idx + 1}: ${chosen.airline || ''} $${Number(chosen.sellPrice || 0).toFixed(2)}/pax. Please hold seat & confirm.`,
+          templateName: 'new_travel_enquiry_alert',
+          language: 'en',
+          forceSend: true,
+        });
+      } catch (alertErr) {
+        console.warn('[Quote Accept Owner Alert Failed]', alertErr.message);
+      }
+    }
+
+    if (wantsJson) {
+      return res.json({ ok: true, quote: updated, selectedOptionIndex: idx });
+    }
+    return res.redirect(303, `${urls.shareUrl}&accepted=1`);
+  } catch (err) {
+    return wantsJson
+      ? res.status(500).json({ ok: false, error: err.message })
+      : res.status(500).send(err.message || 'Could not record option selection.');
+  }
+});
+
 // POST /api/quotes/:id/send-whatsapp — Send formatted comparison quote to client via WhatsApp & mark lead Quoted
 router.post('/:id/send-whatsapp', async (req, res) => {
   try {
@@ -317,7 +480,13 @@ router.post('/:id/send-whatsapp', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID are not configured.' });
     }
 
-    const messageText = String(req.body?.customMessage || '').trim() || formatQuoteWhatsAppMessage(quote);
+    let shareUrl = '';
+    try {
+      shareUrl = buildQuoteShareUrls(quote, getReqOrigin(req)).shareUrl;
+    } catch {
+      shareUrl = '';
+    }
+    const messageText = String(req.body?.customMessage || '').trim() || formatQuoteWhatsAppMessage(quote, { shareUrl });
     const sent = await sendWhatsAppText(phone, messageText);
     const waMessageId = sent?.messages?.[0]?.id || null;
     const nowIso = new Date().toISOString();

@@ -126,6 +126,8 @@ export const api = {
     request(`/api/quotes/${encodeURIComponent(id)}/send-whatsapp`, { method: 'POST', body: JSON.stringify(body) }),
   acceptQuoteToBooking: (id, body = {}) =>
     request(`/api/quotes/${encodeURIComponent(id)}/accept-to-booking`, { method: 'POST', body: JSON.stringify(body) }),
+  getQuoteShareLinks: (id) =>
+    request(`/api/quotes/${encodeURIComponent(id)}/share-links`),
   getDailyOwnerReport: (hours = 24) => request(`/api/quotes/daily-report?hours=${hours}`),
   sendDailyOwnerReport: (body = {}) =>
     request('/api/quotes/daily-report/send', { method: 'POST', body: JSON.stringify(body) }),

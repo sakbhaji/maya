@@ -3,6 +3,9 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  ExternalLink,
+  FileDown,
+  Link2,
   Loader2,
   Plane,
   Plus,
@@ -282,6 +285,38 @@ export function QuotesView({ onDataMutated, onNavigate, initialLeadId, onConsume
       onDataMutated?.();
     } catch (err) {
       flash('err', err.message || 'Could not convert quote to booking.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleCopyShareLink = async (q) => {
+    setBusyId(`share_${q.id}`);
+    try {
+      const res = await api.getQuoteShareLinks(q.id);
+      if (!res?.shareUrl) throw new Error('Could not generate shareable link.');
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.shareUrl);
+        flash('ok', `Shareable client link copied for ${q.quote_ref}!`);
+      } else {
+        window.prompt('Copy client quote link:', res.shareUrl);
+      }
+    } catch (err) {
+      flash('err', err.message || 'Could not copy quote link.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const handleOpenQuoteLink = async (q, kind = 'share') => {
+    setBusyId(`${kind}_${q.id}`);
+    try {
+      const res = await api.getQuoteShareLinks(q.id);
+      const target = kind === 'pdf' ? res?.pdfUrl : res?.shareUrl;
+      if (!target) throw new Error('Could not generate quote link.');
+      window.open(target, '_blank', 'noopener,noreferrer');
+    } catch (err) {
+      flash('err', err.message || 'Could not open quote link.');
     } finally {
       setBusyId('');
     }
@@ -797,8 +832,8 @@ export function QuotesView({ onDataMutated, onNavigate, initialLeadId, onConsume
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-hairline)]">
-                      <div className="flex items-center gap-2">
-                        {q.status !== 'Accepted' && q.phone && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {q.status !== 'Accepted' && q.phone && opts.length > 0 && (
                           <button
                             disabled={busyId !== ''}
                             onClick={() => handleSendExisting(q)}
@@ -808,6 +843,30 @@ export function QuotesView({ onDataMutated, onNavigate, initialLeadId, onConsume
                             {q.status === 'Sent' ? 'Resend on WhatsApp' : 'Send on WhatsApp'}
                           </button>
                         )}
+                        <button
+                          disabled={busyId !== ''}
+                          onClick={() => handleCopyShareLink(q)}
+                          className="mac-btn-secondary px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                          Copy Link
+                        </button>
+                        <button
+                          disabled={busyId !== ''}
+                          onClick={() => handleOpenQuoteLink(q, 'share')}
+                          className="mac-btn-secondary px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Client Page
+                        </button>
+                        <button
+                          disabled={busyId !== ''}
+                          onClick={() => handleOpenQuoteLink(q, 'pdf')}
+                          className="mac-btn-secondary px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <FileDown className="w-3.5 h-3.5" />
+                          PDF
+                        </button>
                         {q.status === 'Accepted' && onNavigate && (
                           <button
                             onClick={() => onNavigate('bookings')}
