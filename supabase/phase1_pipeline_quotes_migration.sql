@@ -6,7 +6,7 @@
 
 create extension if not exists "pgcrypto";
 
--- 1. Fix service_role permissions on existing MAYA / Calendar tables
+-- 1. Fix service_role permissions on existing MAYA / Calendar / Agent tables
 -- (Resolves HTTP/PostgREST 42501 "permission denied for table ...")
 do $$
 begin
@@ -18,6 +18,19 @@ begin
   end if;
   if to_regclass('public.agent_scheduled_posts') is not null then
     execute 'grant all on table public.agent_scheduled_posts to service_role';
+  end if;
+  if to_regclass('public.agent_clients') is not null then
+    execute 'grant all on table public.agent_clients, public.agent_credentials, public.agent_memory, public.agent_approvals, public.agent_scheduled_jobs, public.agent_content_drafts, public.agent_audit_logs to service_role';
+  end if;
+end $$;
+
+-- Allow 'daily_owner_report' job_type in agent_scheduled_jobs if table exists
+do $$
+begin
+  if to_regclass('public.agent_scheduled_jobs') is not null then
+    alter table public.agent_scheduled_jobs drop constraint if exists agent_scheduled_jobs_job_type_check;
+    alter table public.agent_scheduled_jobs add constraint agent_scheduled_jobs_job_type_check
+      check (job_type in ('daily_branded_poster', 'daily_owner_report', 'lead_followup', 'analytics_digest', 'webhook_task', 'custom_agent_task'));
   end if;
 end $$;
 
