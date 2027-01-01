@@ -5,6 +5,19 @@ import { AGENT_TOOL_DEFINITIONS, invokeAgentTool } from '../services/agentTools.
 import { executeScheduledJob, runDueScheduledJobs } from '../services/agentScheduler.js';
 import { runJarvisOpenAiRuntime } from '../services/jarvisOpenAiRuntime.js';
 import { publishInstagramPost } from '../services/posterStudio.js';
+import {
+  createWhatsAppTemplate,
+  getWhatsAppPricingAnalytics,
+  getWhatsAppTemplateStatus,
+  listWhatsAppTemplates,
+} from '../services/whatsappMetaService.js';
+import {
+  cancelScheduledPost,
+  createScheduledPost,
+  listScheduledPosts,
+  publishScheduledPostNow,
+  updateScheduledPost,
+} from '../services/contentCalendarService.js';
 import { getPublicOrigin } from './mcp.js';
 
 const router = express.Router();
@@ -430,6 +443,186 @@ router.post('/runtime/run', async (req, res) => {
     return res.json(result);
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 10. WhatsApp Cloud API Template Manager
+router.get('/whatsapp/templates', async (req, res) => {
+  try {
+    const out = await listWhatsAppTemplates({
+      status: req.query.status || 'all',
+      limit: Number(req.query.limit || 100),
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/whatsapp/templates', async (req, res) => {
+  try {
+    const out = await createWhatsAppTemplate(req.body || {});
+    await agentStore.appendAuditLog({
+      clientId: req.clientId,
+      actor: req.agentPrincipal.name,
+      actorRole: req.agentPrincipal.role,
+      channel: req.isExternalAgent ? 'rest' : 'dashboard',
+      toolName: 'create_whatsapp_template',
+      scopeRequired: 'write',
+      status: out.ok ? 'executed' : 'error',
+      summary: out.ok
+        ? `Submitted WhatsApp template "${out.name}" to Meta (${out.status})`
+        : `WhatsApp template submit failed: ${out.error}`,
+    });
+    return res.status(out.ok ? 201 : 400).json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.get('/whatsapp/templates/:id', async (req, res) => {
+  try {
+    const out = await getWhatsAppTemplateStatus(req.params.id);
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+// 11. WhatsApp Expenses (Meta WABA pricing_analytics — separate from Meta Ads)
+router.get('/whatsapp/expenses', async (req, res) => {
+  try {
+    const out = await getWhatsAppPricingAnalytics({
+      startDate: req.query.start_date || '',
+      endDate: req.query.end_date || '',
+      granularity: req.query.granularity || 'DAILY',
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+// 12. Content Calendar (Facebook & Instagram Scheduled Posts)
+router.get('/calendar/posts', async (req, res) => {
+  try {
+    const out = await listScheduledPosts({
+      clientId: req.clientId,
+      dateRange: {
+        start_date: req.query.start_date || '',
+        end_date: req.query.end_date || '',
+      },
+      status: req.query.status || 'all',
+      platform: req.query.platform || 'all',
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/calendar/posts', async (req, res) => {
+  try {
+    const out = await createScheduledPost({
+      clientId: req.clientId,
+      title: req.body?.title || '',
+      assetId: req.body?.asset_id || null,
+      mediaUrl: req.body?.media_url || '',
+      mediaType: req.body?.media_type || 'image',
+      caption: req.body?.caption || '',
+      hashtags: req.body?.hashtags || '',
+      platforms: req.body?.platforms || ['instagram'],
+      scheduledAt: req.body?.scheduled_at,
+      timezone: req.body?.timezone || 'America/Edmonton',
+      status: req.body?.status || 'pending_approval',
+      actor: req.agentPrincipal.name,
+      isExternalAgent: req.isExternalAgent,
+    });
+    return res.status(201).json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.patch('/calendar/posts/:id', async (req, res) => {
+  try {
+    const out = await updateScheduledPost({
+      clientId: req.clientId,
+      postId: req.params.id,
+      changes: req.body || {},
+      actor: req.agentPrincipal.name,
+      isExternalAgent: req.isExternalAgent,
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/calendar/posts/:id/approve', async (req, res) => {
+  try {
+    if (req.isExternalAgent) {
+      return res.status(403).json({ ok: false, error: 'Explicit owner approval is required.' });
+    }
+    const nextStatus = req.body?.schedule === false ? 'approved' : 'scheduled';
+    const out = await updateScheduledPost({
+      clientId: req.clientId,
+      postId: req.params.id,
+      changes: { status: nextStatus },
+      actor: 'Owner (Dashboard)',
+      isExternalAgent: false,
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/calendar/posts/:id/reject', async (req, res) => {
+  try {
+    if (req.isExternalAgent) {
+      return res.status(403).json({ ok: false, error: 'Only owners can reject calendar posts.' });
+    }
+    const out = await updateScheduledPost({
+      clientId: req.clientId,
+      postId: req.params.id,
+      changes: { status: 'rejected' },
+      actor: 'Owner (Dashboard)',
+      isExternalAgent: false,
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/calendar/posts/:id/cancel', async (req, res) => {
+  try {
+    const out = await cancelScheduledPost({
+      clientId: req.clientId,
+      postId: req.params.id,
+      actor: req.agentPrincipal.name,
+      isExternalAgent: req.isExternalAgent,
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
+  }
+});
+
+router.post('/calendar/posts/:id/publish', async (req, res) => {
+  try {
+    if (req.isExternalAgent) {
+      return res.status(403).json({ ok: false, error: 'External AI agents cannot trigger immediate publishing.' });
+    }
+    const out = await publishScheduledPostNow({
+      clientId: req.clientId,
+      postId: req.params.id,
+      actor: 'Owner (Dashboard)',
+    });
+    return res.json(out);
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ ok: false, error: err.message });
   }
 });
 

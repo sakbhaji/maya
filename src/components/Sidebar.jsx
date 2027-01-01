@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import {
   Bot,
   CalendarClock,
+  CalendarDays,
+  DollarSign,
+  FileText,
   Inbox,
   LayoutGrid,
   LogOut,
@@ -23,6 +26,9 @@ const PRIMARY_NAV = [
   { id: 'leads', label: 'CRM', icon: Users },
   { id: 'followups', label: 'Follow-ups', icon: CalendarClock },
   { id: 'bookings', label: 'Bookings', icon: Plane },
+  { id: 'content-calendar', label: 'Content Calendar', icon: CalendarDays },
+  { id: 'wa-templates', label: 'WA Templates', icon: FileText },
+  { id: 'wa-expenses', label: 'WA Expenses', icon: DollarSign },
   { id: 'agent-hub', label: 'Agent Hub', icon: Bot },
 ];
 

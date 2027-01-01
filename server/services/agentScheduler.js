@@ -3,6 +3,7 @@ import { supabase } from '../supabaseClient.js';
 import { agentStore, DEFAULT_CLIENT_ID } from './agentStore.js';
 import { generateMarketingPoster, sendWhatsAppImagePreview } from './posterStudio.js';
 import { sendWhatsAppTemplate } from '../routes/whatsapp.js';
+import { runDueScheduledPosts } from './contentCalendarService.js';
 
 export function getLocalTimeParts(timezone = 'America/Edmonton', date = new Date()) {
   try {
@@ -398,5 +399,10 @@ export async function runDueScheduledJobs(clientId = DEFAULT_CLIENT_ID) {
     }
   }
 
-  return { ok: true, checked: jobs.length, executed: results.length, results };
+  const scheduledPosts = await runDueScheduledPosts(clientId).catch((err) => ({
+    ok: false,
+    error: err.message,
+  }));
+
+  return { ok: true, checked: jobs.length, executed: results.length, results, scheduledPosts };
 }

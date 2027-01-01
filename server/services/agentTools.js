@@ -14,6 +14,18 @@ import {
   recordMessageDeliveryStatus,
   searchAndStoreLiveFlights,
 } from './replyCoordinator.js';
+import {
+  createWhatsAppTemplate,
+  getWhatsAppPricingAnalytics,
+  getWhatsAppTemplateStatus,
+  listWhatsAppTemplates,
+} from './whatsappMetaService.js';
+import {
+  cancelScheduledPost,
+  createScheduledPost,
+  listScheduledPosts,
+  updateScheduledPost,
+} from './contentCalendarService.js';
 
 export const AGENT_TOOL_DEFINITIONS = [
   // ===================== READ TOOLS (scope: read) =====================
@@ -542,6 +554,173 @@ export const AGENT_TOOL_DEFINITIONS = [
         phone: { type: 'string' },
         lead_id: { type: 'string' },
         reason: { type: 'string', enum: ['customer_replied', 'customer_booked', 'customer_opted_out', 'manual_override'], default: 'customer_replied' },
+      },
+      additionalProperties: false,
+    },
+  },
+
+  // ===================== WHATSAPP TEMPLATES & EXPENSES + CONTENT CALENDAR =====================
+  {
+    name: 'list_whatsapp_templates',
+    scope: 'read',
+    description: 'List all Meta WhatsApp Cloud API templates grouped by Approved, Pending, Rejected, Paused, and Disabled with real Meta statuses and rejection reasons.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['all', 'APPROVED', 'PENDING', 'REJECTED', 'PAUSED', 'DISABLED'], default: 'all' },
+        limit: { type: 'number', default: 100 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'create_whatsapp_template',
+    scope: 'write',
+    description: 'Create and submit a new WhatsApp Cloud API template to Meta for real review/approval. Never simulates approval.',
+    inputSchema: {
+      type: 'object',
+      required: ['name', 'body'],
+      properties: {
+        name: { type: 'string', description: 'lowercase_snake_case template name' },
+        language: { type: 'string', default: 'en_US' },
+        category: { type: 'string', enum: ['UTILITY', 'MARKETING', 'AUTHENTICATION'], default: 'UTILITY' },
+        body: { type: 'string', description: 'Template body text (supports {{1}}, {{2}} placeholders)' },
+        variables: { type: 'array', items: { type: 'string' }, description: 'Example values for {{1}}, {{2}} placeholders' },
+        examples: { type: 'array', items: { type: 'string' } },
+        header: {
+          type: 'object',
+          properties: {
+            format: { type: 'string', enum: ['TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'] },
+            text: { type: 'string' },
+            example: { type: 'string' },
+            example_handle: { type: 'string' },
+          },
+        },
+        footer: { type: 'string' },
+        buttons: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              type: { type: 'string', enum: ['QUICK_REPLY', 'URL', 'PHONE_NUMBER'] },
+              text: { type: 'string' },
+              url: { type: 'string' },
+              phone_number: { type: 'string' },
+            },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_whatsapp_template_status',
+    scope: 'read',
+    description: 'Retrieve the real Meta approval status, quality score, and rejection reason for a WhatsApp template by template_id or name.',
+    inputSchema: {
+      type: 'object',
+      required: ['template_id'],
+      properties: {
+        template_id: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_whatsapp_pricing_analytics',
+    scope: 'read',
+    description: 'Retrieve WhatsApp Business Account message volume and billable spend from Meta WABA pricing_analytics API (strictly separated from Meta Ads spend).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        start_date: { type: 'string', description: 'YYYY-MM-DD' },
+        end_date: { type: 'string', description: 'YYYY-MM-DD' },
+        granularity: { type: 'string', enum: ['DAILY', 'MONTHLY'], default: 'DAILY' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'create_scheduled_post',
+    scope: 'write',
+    description: 'Create a Facebook/Instagram Content Calendar post linked to Creative Studio & Approvals. External agents always create posts in draft/pending_approval and never auto-publish.',
+    inputSchema: {
+      type: 'object',
+      required: ['caption', 'platforms', 'scheduled_at'],
+      properties: {
+        asset_id: { type: 'string', description: 'Optional Creative Studio poster ID (gtp_...), private asset ID (ast_...), or draft ID' },
+        media_url: { type: 'string' },
+        media_type: { type: 'string', enum: ['image', 'video'], default: 'image' },
+        title: { type: 'string' },
+        caption: { type: 'string' },
+        hashtags: { type: 'string' },
+        platforms: { type: 'array', items: { type: 'string', enum: ['facebook', 'instagram'] } },
+        scheduled_at: { type: 'string', description: 'ISO-8601 scheduled timestamp (America/Edmonton local time)' },
+        timezone: { type: 'string', default: 'America/Edmonton' },
+        status: { type: 'string', enum: ['draft', 'pending_approval'], default: 'pending_approval' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_scheduled_posts',
+    scope: 'read',
+    description: 'List upcoming and past Content Calendar posts with optional date_range and status filter.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        date_range: {
+          type: 'object',
+          properties: {
+            start_date: { type: 'string' },
+            end_date: { type: 'string' },
+          },
+        },
+        status: {
+          type: 'string',
+          enum: ['all', 'draft', 'pending_approval', 'approved', 'scheduled', 'published', 'failed', 'rejected', 'cancelled'],
+          default: 'all',
+        },
+        platform: { type: 'string', enum: ['all', 'facebook', 'instagram'], default: 'all' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'update_scheduled_post',
+    scope: 'write',
+    description: 'Edit or reschedule an unpublished Content Calendar post. External AI agents cannot self-approve or publish posts.',
+    inputSchema: {
+      type: 'object',
+      required: ['post_id', 'changes'],
+      properties: {
+        post_id: { type: 'string' },
+        changes: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            caption: { type: 'string' },
+            hashtags: { type: 'string' },
+            asset_id: { type: 'string' },
+            media_url: { type: 'string' },
+            platforms: { type: 'array', items: { type: 'string', enum: ['facebook', 'instagram'] } },
+            scheduled_at: { type: 'string' },
+            status: { type: 'string', enum: ['draft', 'pending_approval', 'cancelled'] },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_scheduled_post',
+    scope: 'schedule',
+    description: 'Cancel an unpublished Content Calendar post so it will not be published.',
+    inputSchema: {
+      type: 'object',
+      required: ['post_id'],
+      properties: {
+        post_id: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -1407,6 +1586,75 @@ export async function invokeAgentTool({
           phone: args.phone || '',
           leadId: args.lead_id || '',
           reason: args.reason || 'customer_replied',
+        });
+        break;
+      }
+      case 'list_whatsapp_templates': {
+        result = await listWhatsAppTemplates({
+          status: args.status || 'all',
+          limit: args.limit || 100,
+        });
+        break;
+      }
+      case 'create_whatsapp_template': {
+        result = await createWhatsAppTemplate(args);
+        break;
+      }
+      case 'get_whatsapp_template_status': {
+        result = await getWhatsAppTemplateStatus(args.template_id);
+        break;
+      }
+      case 'get_whatsapp_pricing_analytics': {
+        result = await getWhatsAppPricingAnalytics({
+          startDate: args.start_date || '',
+          endDate: args.end_date || '',
+          granularity: args.granularity || 'DAILY',
+        });
+        break;
+      }
+      case 'create_scheduled_post': {
+        result = await createScheduledPost({
+          clientId,
+          title: args.title || '',
+          assetId: args.asset_id || null,
+          mediaUrl: args.media_url || '',
+          mediaType: args.media_type || 'image',
+          caption: args.caption || '',
+          hashtags: args.hashtags || '',
+          platforms: args.platforms || ['instagram'],
+          scheduledAt: args.scheduled_at,
+          timezone: args.timezone || 'America/Edmonton',
+          status: args.status || 'pending_approval',
+          actor,
+          isExternalAgent: actorRole !== 'owner',
+        });
+        break;
+      }
+      case 'list_scheduled_posts': {
+        result = await listScheduledPosts({
+          clientId,
+          dateRange: args.date_range || {},
+          status: args.status || 'all',
+          platform: args.platform || 'all',
+        });
+        break;
+      }
+      case 'update_scheduled_post': {
+        result = await updateScheduledPost({
+          clientId,
+          postId: args.post_id,
+          changes: args.changes || {},
+          actor,
+          isExternalAgent: actorRole !== 'owner',
+        });
+        break;
+      }
+      case 'cancel_scheduled_post': {
+        result = await cancelScheduledPost({
+          clientId,
+          postId: args.post_id,
+          actor,
+          isExternalAgent: actorRole !== 'owner',
         });
         break;
       }

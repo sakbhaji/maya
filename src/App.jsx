@@ -10,6 +10,9 @@ import { FollowUpsView } from './components/FollowUpsView';
 import { TechnicalView } from './components/TechnicalView';
 import { SainikCallerView } from './components/SainikCallerView';
 import { AgentHubView } from './components/AgentHubView';
+import { ContentCalendarView } from './components/ContentCalendarView';
+import { WhatsAppTemplatesView } from './components/WhatsAppTemplatesView';
+import { WhatsAppExpensesView } from './components/WhatsAppExpensesView';
 import { LoginGate } from './components/LoginGate';
 
 export default function App() {
@@ -145,6 +148,11 @@ export default function App() {
             {activeTab === 'bookings' && (
               <BookingsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
+            {activeTab === 'content-calendar' && (
+              <ContentCalendarView onDataMutated={fetchAll} />
+            )}
+            {activeTab === 'wa-templates' && <WhatsAppTemplatesView />}
+            {activeTab === 'wa-expenses' && <WhatsAppExpensesView />}
             {activeTab === 'agent-hub' && (
               <AgentHubView onDataMutated={fetchAll} />
             )}

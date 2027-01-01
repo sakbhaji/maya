@@ -176,10 +176,11 @@ export async function getMessageDeliveryStatus(messageId) {
   let dbRow = null;
   if (supabase) {
     try {
-      const { data } = await supabase
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+      const q = supabase
         .from('whatsapp_messages')
-        .select('id, wa_message_id, phone_number, client_name, direction, delivery_status, created_at')
-        .or(`wa_message_id.eq.${id},id.eq.${id}`)
+        .select('id, wa_message_id, phone_number, client_name, direction, delivery_status, created_at');
+      const { data } = await (isUuid ? q.or(`wa_message_id.eq.${id},id.eq.${id}`) : q.eq('wa_message_id', id))
         .limit(1)
         .maybeSingle();
       if (data) dbRow = data;

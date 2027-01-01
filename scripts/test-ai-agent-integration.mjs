@@ -233,8 +233,8 @@ async function run() {
 
     const authHeader = { Authorization: `Bearer ${oauthToken}` };
 
-    // 5. MCP initialize, tools/list (all 11 upgraded tools), resources/read
-    await step('MCP initialize, tools/list exposes all 32 tools including all 11 upgraded tools, and resources/read', async () => {
+    // 5. MCP initialize, tools/list (all 40 tools including Templates, Expenses, Content Calendar), resources/read
+    await step('MCP initialize, tools/list exposes all 40 tools including WhatsApp Templates, Expenses, and Content Calendar, and resources/read', async () => {
       const init = await reqJson(app, '/api/mcp', {
         method: 'POST',
         headers: authHeader,
@@ -251,7 +251,7 @@ async function run() {
       });
       assert.equal(list.status, 200);
       const toolNames = list.json.result.tools.map((t) => t.name);
-      assert.equal(toolNames.length, 32, `Expected 32 MCP tools, got ${toolNames.length}`);
+      assert.equal(toolNames.length, 40, `Expected 40 MCP tools, got ${toolNames.length}`);
 
       const requiredUpgradedTools = [
         'get_recent_messages',
@@ -265,6 +265,14 @@ async function run() {
         'get_flight_quote',
         'get_ad_campaign_details',
         'request_ad_campaign_change',
+        'list_whatsapp_templates',
+        'create_whatsapp_template',
+        'get_whatsapp_template_status',
+        'get_whatsapp_pricing_analytics',
+        'create_scheduled_post',
+        'list_scheduled_posts',
+        'update_scheduled_post',
+        'cancel_scheduled_post',
       ];
       for (const name of requiredUpgradedTools) {
         assert.ok(toolNames.includes(name), `Missing required MCP tool: ${name}`);
@@ -725,7 +733,90 @@ async function run() {
       assert.equal(secondRun.skipped, true, 'Duplicate guard must skip second non-forced run on same local day');
     });
 
-    // 14. Audit Log Verification
+    // 14. Content Calendar: Create, List, Update, Enforce Approval Gate, and Cancel (Never Auto-Publish Test Posts)
+    await step('Content Calendar tools enforce owner approval gate, client isolation, and never auto-publish test posts', async () => {
+      const createPost = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 40,
+          method: 'tools/call',
+          params: {
+            name: 'create_scheduled_post',
+            arguments: {
+              title: 'E2E Test YEG-DEL Flight Promo',
+              caption: 'Sample test post — must stay pending approval and never auto-publish.',
+              hashtags: '#GurujiTravel #TestPost',
+              platforms: ['instagram', 'facebook'],
+              scheduled_at: '2027-06-01T14:00:00Z',
+            },
+          },
+        },
+      });
+      assert.equal(createPost.status, 200);
+      const created = createPost.json.result.structuredContent;
+      assert.equal(created.ok, true);
+      assert.equal(created.status, 'pending_approval', 'External agent posts must require owner approval');
+      assert.ok(created.post_id.startsWith('post_'));
+      assert.ok(created.approval_id, 'Pending calendar post must link to Approval Queue');
+
+      const listPosts = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 41,
+          method: 'tools/call',
+          params: { name: 'list_scheduled_posts', arguments: { status: 'pending_approval' } },
+        },
+      });
+      assert.equal(listPosts.status, 200);
+      assert.ok(listPosts.json.result.structuredContent.posts.some((p) => p.id === created.post_id));
+
+      // External agent must be blocked from self-approving
+      const selfApprove = await reqJson(app, `/api/jarvis/calendar/posts/${created.post_id}/approve`, {
+        method: 'POST',
+        headers: authHeader,
+      });
+      assert.equal(selfApprove.status, 403);
+
+      // Update caption & reschedule
+      const upd = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 42,
+          method: 'tools/call',
+          params: {
+            name: 'update_scheduled_post',
+            arguments: {
+              post_id: created.post_id,
+              changes: { caption: 'Updated E2E caption', scheduled_at: '2027-06-02T15:00:00Z' },
+            },
+          },
+        },
+      });
+      assert.equal(upd.status, 200);
+      assert.equal(upd.json.result.structuredContent.post.caption, 'Updated E2E caption');
+
+      // Cancel test post cleanly
+      const canc = await reqJson(app, '/api/mcp', {
+        method: 'POST',
+        headers: authHeader,
+        body: {
+          jsonrpc: '2.0',
+          id: 43,
+          method: 'tools/call',
+          params: { name: 'cancel_scheduled_post', arguments: { post_id: created.post_id } },
+        },
+      });
+      assert.equal(canc.status, 200);
+      assert.equal(canc.json.result.structuredContent.status, 'cancelled');
+    });
+
+    // 15. Audit Log Verification
     await step('Audit log captures executed and denied tool calls without exposing secrets', async () => {
       const auditRes = await reqJson(app, '/api/jarvis/audit?limit=40', { headers: ownerCookieHeader });
       assert.equal(auditRes.status, 200);

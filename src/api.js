@@ -229,4 +229,40 @@ export const api = {
 
   jarvisRunOpenAiRuntime: (body) =>
     request('/api/jarvis/runtime/run', { method: 'POST', body: JSON.stringify(body) }),
+
+  // WhatsApp Template Manager & Expenses (Meta WABA API)
+  jarvisListWhatsAppTemplates: (status = 'all') =>
+    request(`/api/jarvis/whatsapp/templates${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  jarvisCreateWhatsAppTemplate: (body) =>
+    request('/api/jarvis/whatsapp/templates', { method: 'POST', body: JSON.stringify(body) }),
+  jarvisGetWhatsAppTemplateStatus: (id) =>
+    request(`/api/jarvis/whatsapp/templates/${encodeURIComponent(id)}`),
+  jarvisGetWhatsAppExpenses: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/jarvis/whatsapp/expenses${qs ? `?${qs}` : ''}`);
+  },
+
+  // Content Calendar (Facebook & Instagram Scheduled Posts)
+  jarvisListCalendarPosts: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/jarvis/calendar/posts${qs ? `?${qs}` : ''}`);
+  },
+  jarvisCreateCalendarPost: (body) =>
+    request('/api/jarvis/calendar/posts', { method: 'POST', body: JSON.stringify(body) }),
+  jarvisUpdateCalendarPost: (id, body) =>
+    request(`/api/jarvis/calendar/posts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  jarvisApproveCalendarPost: (id, body = { schedule: true }) =>
+    request(`/api/jarvis/calendar/posts/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  jarvisRejectCalendarPost: (id) =>
+    request(`/api/jarvis/calendar/posts/${encodeURIComponent(id)}/reject`, { method: 'POST' }),
+  jarvisCancelCalendarPost: (id) =>
+    request(`/api/jarvis/calendar/posts/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  jarvisPublishCalendarPost: (id) =>
+    request(`/api/jarvis/calendar/posts/${encodeURIComponent(id)}/publish`, { method: 'POST' }),
 };
