@@ -110,21 +110,26 @@ export async function searchCheapestFlights({
         { name: 'serpapi', url: buildSerpApiUrl() },
       ];
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FLIGHT_TIMEOUT_MS);
-
   try {
     let json = {};
     let lastError = 'Flight search failed';
     let usedProvider = providers[0].name;
 
     for (const provider of providers) {
-      const res = await fetchFn(provider.url, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      const body = await res.json().catch(() => ({}));
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FLIGHT_TIMEOUT_MS);
+      let res;
+      let body = {};
+      try {
+        res = await fetchFn(provider.url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        body = await res.json().catch(() => ({}));
+      } finally {
+        clearTimeout(timer);
+      }
       if (res.ok && !body.error) {
         json = body;
         usedProvider = provider.name;
@@ -213,8 +218,6 @@ export async function searchCheapestFlights({
       error: err.message,
       options: [],
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 

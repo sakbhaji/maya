@@ -10,6 +10,7 @@ const AGENCY_OWN_DIGITS = new Set(
     '4168274163',
     '7802632221',
     '5873062221',
+    '8878933778',
     String(config.customerWhatsAppNumber || '').replace(/\D/g, '').slice(-10),
   ].filter((d) => d.length === 10)
 );
@@ -207,16 +208,20 @@ export function formatRouteWithIata(routeText = '') {
     .map((p) => p.replace(/\b(from|price|flight|flights|round\s*trip|one\s*way)\b/gi, '').trim())
     .filter(Boolean);
   const mapCode = (p) => {
-    const lower = p.toLowerCase();
+    const clean = p.toLowerCase().trim();
+    if (CITY_TO_IATA[clean]) return CITY_TO_IATA[clean];
     for (const [city, code] of Object.entries(CITY_TO_IATA)) {
-      if (lower.includes(city)) return code;
+      const re = new RegExp(`\\b${city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      if (re.test(clean)) return code;
     }
     return p.toUpperCase().slice(0, 12);
   };
   if (parts.length >= 2) return `${mapCode(parts[0])} → ${mapCode(parts[1])}`;
   const lower = raw.toLowerCase();
+  if (CITY_TO_IATA[lower]) return CITY_TO_IATA[lower];
   for (const [city, code] of Object.entries(CITY_TO_IATA)) {
-    if (lower.includes(city)) return code;
+    const re = new RegExp(`\\b${city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (re.test(lower)) return code;
   }
   return raw;
 }
@@ -1062,6 +1067,7 @@ export async function captureSocialEnquiryLead({
     route: effectiveRoute || null,
     followUpCreated,
     whatsapp: whatsappResult,
+    ownerAlert: ownerAlertResult,
     eventId: eventId || null,
     createdAt: createdAt || null,
   };

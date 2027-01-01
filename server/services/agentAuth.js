@@ -96,18 +96,18 @@ export async function exchangeOAuthCode({ code, codeVerifier = '', redirectUri =
   }
   oauthAuthCodes.delete(code);
 
-  if (entry.redirectUri && redirectUri && entry.redirectUri !== redirectUri) {
+  if (entry.redirectUri !== redirectUri) {
     throw new Error('redirect_uri mismatch.');
   }
 
-  if (entry.codeChallenge) {
-    const computed =
-      entry.codeChallengeMethod === 'S256'
-        ? crypto.createHash('sha256').update(codeVerifier).digest('base64url')
-        : codeVerifier;
-    if (computed !== entry.codeChallenge) {
-      throw new Error('PKCE code_verifier verification failed.');
-    }
+  if (!entry.codeChallenge || entry.codeChallengeMethod !== 'S256') {
+    throw new Error('PKCE S256 code_challenge is required.');
+  }
+  const computed = crypto.createHash('sha256').update(String(codeVerifier || '')).digest('base64url');
+  const bufA = Buffer.from(computed, 'utf8');
+  const bufB = Buffer.from(entry.codeChallenge, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    throw new Error('PKCE code_verifier verification failed.');
   }
 
   const cred = await createAgentCredential({
@@ -137,20 +137,24 @@ export async function authenticateAgentRequest(req) {
     return { ok: false, status: 401, error: 'Missing Bearer OAuth access token.' };
   }
 
-  // Optional static env bootstrap token for server-to-server cron/runtime
+  // Optional static env bootstrap token for server-to-server cron/runtime (timing-safe)
   const envCronSecret = (process.env.CRON_SECRET || '').trim();
-  if (envCronSecret && rawToken === envCronSecret) {
-    return {
-      ok: true,
-      principal: {
-        id: 'vercel_cron_scheduler',
-        client_id: DEFAULT_CLIENT_ID,
-        name: 'Vercel Durable Scheduler',
-        role: 'jarvis_runtime',
-        scopes: ['read', 'write', 'schedule'],
-        status: 'active',
-      },
-    };
+  if (envCronSecret) {
+    const bufA = Buffer.from(rawToken, 'utf8');
+    const bufB = Buffer.from(envCronSecret, 'utf8');
+    if (bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB)) {
+      return {
+        ok: true,
+        principal: {
+          id: 'vercel_cron_scheduler',
+          client_id: DEFAULT_CLIENT_ID,
+          name: 'Vercel Durable Scheduler',
+          role: 'jarvis_runtime',
+          scopes: ['read', 'write', 'schedule'],
+          status: 'active',
+        },
+      };
+    }
   }
 
   const cred = await agentStore.findCredentialByTokenHash(hashToken(rawToken));

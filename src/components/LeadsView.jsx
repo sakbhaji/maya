@@ -177,30 +177,40 @@ export function LeadsView({ onDataMutated, onAskAI }) {
       setForm(EMPTY_LEAD);
       await load();
       onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not create lead.');
     } finally {
       setSaving(false);
     }
   };
 
   const handleUpdate = async (id, patch) => {
-    await api.updateLead(id, patch);
-    await load();
-    if (selectedLeadId === id) {
-      const updatedJourney = await api.getLeadJourney(id);
-      setJourney(updatedJourney);
+    try {
+      await api.updateLead(id, patch);
+      await load();
+      if (selectedLeadId === id) {
+        const updatedJourney = await api.getLeadJourney(id);
+        setJourney(updatedJourney);
+      }
+      onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not update lead.');
     }
-    onDataMutated?.();
   };
 
   const handleDelete = async (id, name) => {
     if (!window.confirm(`Delete client ${name} from CRM?`)) return;
-    await api.deleteLead(id);
-    if (selectedLeadId === id) {
-      setSelectedLeadId(null);
-      setJourney(null);
+    try {
+      await api.deleteLead(id);
+      if (selectedLeadId === id) {
+        setSelectedLeadId(null);
+        setJourney(null);
+      }
+      await load();
+      onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not delete lead.');
     }
-    await load();
-    onDataMutated?.();
   };
 
   const handleAddJourneyNote = async (e) => {

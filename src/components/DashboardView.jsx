@@ -720,7 +720,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
                 { label: 'CTR', val: `${Number(ads.summary.ctr || 0).toFixed(2)}%`, cls: 'text-emerald-300' },
                 {
                   label: 'Cost / Lead',
-                  val: ads.summary.costPerLead !== null ? `$${Number(ads.summary.costPerLead).toFixed(2)}` : '—',
+                  val: ads.summary.costPerLead != null ? `$${Number(ads.summary.costPerLead).toFixed(2)}` : '—',
                   cls: 'text-purple-300',
                 },
               ].map((m) => (
@@ -811,10 +811,10 @@ export function DashboardView({ onAskAI, onNavigate }) {
                           <StatusPill status={c.effectiveStatus} />
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums text-zinc-300">
-                          {c.budget !== null ? `$${c.budget.toFixed(2)}` : '—'}
+                          {c.budget != null ? `$${Number(c.budget).toFixed(2)}` : '—'}
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums text-white font-semibold">
-                          ${c.spend.toFixed(2)}
+                          ${Number(c.spend || 0).toFixed(2)}
                         </td>
                         <td className="py-2.5 pr-3 text-right tabular-nums text-zinc-300">{c.clicks}</td>
                         <td className="py-2.5 pr-3 text-right tabular-nums text-emerald-300">{c.ctr}%</td>
@@ -890,13 +890,13 @@ export function DashboardView({ onAskAI, onNavigate }) {
                           <div className="min-w-0 pr-2">
                             <div className="text-zinc-100 font-medium truncate">{r.label}</div>
                             <div className="text-[10px] text-zinc-500">
-                              {r.clicks} clicks • {r.ctr}% CTR • ${r.spend.toFixed(2)}
+                              {r.clicks} clicks • {r.ctr}% CTR • ${Number(r.spend || 0).toFixed(2)}
                             </div>
                           </div>
                           <div className="text-right shrink-0">
                             <div className="text-emerald-400 font-bold tabular-nums">{r.leads} leads</div>
                             <div className="text-[10px] text-zinc-400 tabular-nums">
-                              {r.costPerLead !== null ? `$${r.costPerLead.toFixed(2)}/lead` : '—'}
+                              {r.costPerLead != null ? `$${Number(r.costPerLead).toFixed(2)}/lead` : '—'}
                             </div>
                           </div>
                         </div>
@@ -935,7 +935,7 @@ export function DashboardView({ onAskAI, onNavigate }) {
                           </div>
                           <div className="flex items-center justify-between text-[11px] text-zinc-400 mt-1">
                             <span>{p.clicks} clicks • {p.ctr}% CTR</span>
-                            <span className="tabular-nums text-zinc-200">${p.spend.toFixed(2)}</span>
+                            <span className="tabular-nums text-zinc-200">${Number(p.spend || 0).toFixed(2)}</span>
                           </div>
                         </div>
                       ))}

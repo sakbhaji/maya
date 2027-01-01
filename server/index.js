@@ -121,6 +121,18 @@ if (fs.existsSync(distPath)) {
   });
 }
 
+// Global Express error handler (prevents raw stack traces & unhandled JSON parse errors)
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, _next) => {
+  const status = err?.status || err?.statusCode || 500;
+  console.error('[Express Error]', req.method, req.originalUrl, err?.message || err);
+  if (res.headersSent) return;
+  return res.status(status).json({
+    ok: false,
+    error: status >= 500 ? 'Internal server error' : err?.message || 'Request failed',
+  });
+});
+
 if (!process.env.VERCEL) {
   app.listen(config.port, () => {
     console.log(`\n✨ Guruji Travel MAYA Server running on http://localhost:${config.port}`);

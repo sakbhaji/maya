@@ -221,7 +221,12 @@ export function AgentHubView({ onDataMutated }) {
         timezone: newJob.timezone || 'America/Edmonton',
         schedule_hour: hh,
         schedule_minute: mm,
-        schedule_cron: newJob.cadence === 'once' ? 'once' : `${mm} ${hh} * * *`,
+        schedule_cron:
+          newJob.cadence === 'once'
+            ? 'once'
+            : newJob.cadence === 'weekly'
+              ? `${mm} ${hh} * * 1`
+              : `${mm} ${hh} * * *`,
         recurring: newJob.cadence !== 'once',
         webhook_url: newJob.webhook_url || undefined,
       });
@@ -966,10 +971,11 @@ export function AgentHubView({ onDataMutated }) {
                 </div>
               ) : (
                 creatives.map((c) => {
+                  const sourceKind = c.source_kind || c.source;
                   const sourceLabel =
-                    c.source === 'poster_studio'
+                    sourceKind === 'poster_studio'
                       ? 'Poster Studio'
-                      : c.source === 'private_asset'
+                      : sourceKind === 'private_asset'
                         ? 'Agent Upload'
                         : 'Creative Draft';
                   return (

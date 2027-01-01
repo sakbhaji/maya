@@ -40,7 +40,7 @@ export function WhatsAppTemplatesView() {
 
   const [form, setForm] = useState({
     name: '',
-    language: 'en_US',
+    language: 'en',
     category: 'UTILITY',
     headerFormat: 'NONE',
     headerText: '',
@@ -389,7 +389,7 @@ export function WhatsAppTemplatesView() {
             <input
               value={form.buttonValue}
               onChange={(e) => setForm({ ...form, buttonValue: e.target.value })}
-              placeholder={form.buttonType === 'URL' ? 'https://www.gurujitravel.online' : '+17802632221'}
+              placeholder={form.buttonType === 'URL' ? 'https://www.gurujitravel.online' : '+15873062221'}
               className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
             />
           )}

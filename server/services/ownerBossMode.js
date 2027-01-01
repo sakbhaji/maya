@@ -225,7 +225,7 @@ export async function handleOwnerWhatsAppCommand(rawText = '', context = {}) {
   }
 
   // 8. Quick CRM Status Update & Sync
-  const convertMatch = text.match(/^(?:mark|set|convert)\s+(.+?)\s+(?:as\s+)?(converted|quoted|closed|contacted)$/i);
+  const convertMatch = text.match(/^(?:mark|set|convert)\s+(.+?)\s+(?:as\s+)?(converted|quoted|contacted|lost|new)$/i);
   if (convertMatch && supabase) {
     const nameQuery = convertMatch[1].trim();
     const nextStatus = convertMatch[2].charAt(0).toUpperCase() + convertMatch[2].slice(1).toLowerCase();

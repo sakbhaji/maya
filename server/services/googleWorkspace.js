@@ -531,16 +531,16 @@ async function fetchSheetsMetrics(accessToken) {
       const [leadsCount, syncLogs] = await Promise.all([
         supabase.from('leads').select('id', { count: 'exact', head: true }),
         supabase
-          .from('agent_tasks')
-          .select('status, updated_at')
-          .ilike('title', '%sheet%')
-          .order('updated_at', { ascending: false })
+          .from('ai_agent_tasks')
+          .select('status, created_at')
+          .ilike('task_title', '%sheet%')
+          .order('created_at', { ascending: false })
           .limit(10),
       ]);
       totalLeads = Number(leadsCount.count || 0);
       const logs = syncLogs.data || [];
-      lastSyncTime = logs[0]?.updated_at || null;
-      failedSyncs = logs.filter((l) => l.status === 'failed').length;
+      lastSyncTime = logs[0]?.created_at || null;
+      failedSyncs = logs.filter((l) => String(l.status || '').toLowerCase() === 'failed').length;
     }
 
     return {

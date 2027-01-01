@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import { config, isGeminiConfigured, isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
@@ -332,14 +333,21 @@ async function loadWhatsAppHistory(phoneDigits, limit = 10) {
   }
 }
 
+function safeTimingEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 // GET /api/whatsapp/webhook — Meta Webhook Verification
 router.get('/webhook', (req, res) => {
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
 
-  if (mode === 'subscribe' && token === config.whatsappVerifyToken) {
-    return res.status(200).send(challenge);
+  if (mode === 'subscribe' && token && challenge && safeTimingEqual(token, config.whatsappVerifyToken)) {
+    return res.status(200).send(String(challenge));
   }
   return res.sendStatus(403);
 });
@@ -690,7 +698,16 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
                     leadPatch.status = 'New';
                   }
                   if (flowTurn.summaryNote) {
-                    leadPatch.notes = [currLead?.notes, flowTurn.summaryNote].filter(Boolean).join('\n\n').slice(-2000);
+                    const existingLines = String(currLead?.notes || '').split('\n');
+                    const pinnedSidLines = existingLines.filter((l) => /\[(?:meta_)?sid:[^\]]+\]/i.test(l)).slice(-6);
+                    const combined = [currLead?.notes, flowTurn.summaryNote].filter(Boolean).join('\n\n');
+                    if (combined.length > 2500) {
+                      const tail = combined.slice(-2000);
+                      const missingPinned = pinnedSidLines.filter((p) => !tail.includes(p));
+                      leadPatch.notes = [...missingPinned, tail].join('\n').slice(-2600);
+                    } else {
+                      leadPatch.notes = combined;
+                    }
                   }
                   if (Object.keys(leadPatch).length > 0) {
                     await supabase.from('leads').update(leadPatch).eq('id', leadId);
@@ -875,8 +892,26 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
   };
 }
 
-// POST /api/whatsapp/webhook — Receives incoming WhatsApp messages & auto-replies via MAYA
+// POST /api/whatsapp/webhook — Receives incoming WhatsApp messages (signature-verified) & auto-replies
 router.post('/webhook', async (req, res) => {
+  const appSecret = config.metaAppSecret;
+  if (!appSecret) {
+    console.error('[WhatsApp Webhook] META_APP_SECRET is not configured on the server.');
+    return res.status(500).json({ error: 'META_APP_SECRET is not configured on server' });
+  }
+  const signatureHeader = req.get('X-Hub-Signature-256') || '';
+  if (!signatureHeader.startsWith('sha256=')) {
+    return res.status(401).json({ error: 'Missing or malformed X-Hub-Signature-256 header' });
+  }
+  const rawBody = Buffer.isBuffer(req.rawBody)
+    ? req.rawBody
+    : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+  const expectedSignature =
+    'sha256=' + crypto.createHmac('sha256', appSecret).update(rawBody).digest('hex');
+  if (!safeTimingEqual(signatureHeader, expectedSignature)) {
+    return res.status(401).json({ error: 'Invalid X-Hub-Signature-256 signature' });
+  }
+
   try {
     await handleIncomingWhatsAppWebhook(req.body);
   } catch (err) {

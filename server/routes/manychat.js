@@ -61,7 +61,12 @@ function recordLocalTurn(key, userText, replyText) {
     { role: 'user', content: String(userText || '').trim() },
     { role: 'assistant', content: String(replyText || '').trim() },
   ].slice(-MC_HISTORY_MAX_TURNS);
+  mcHistoryCache.delete(key);
   mcHistoryCache.set(key, next);
+  if (mcHistoryCache.size > 500) {
+    const oldestKey = mcHistoryCache.keys().next().value;
+    if (oldestKey) mcHistoryCache.delete(oldestKey);
+  }
 }
 
 async function loadSubscriberHistory(subscriberId, phone = '') {
@@ -126,6 +131,13 @@ router.get('/status', (_req, res) => {
  * Always responds quickly within ManyChat's timeout while keeping multi-turn memory.
  */
 router.post('/', async (req, res) => {
+  const webhookSecret = (process.env.MANYCHAT_WEBHOOK_SECRET || '').trim();
+  if (webhookSecret) {
+    const supplied = String(req.headers['x-manychat-secret'] || req.query.secret || '').trim();
+    if (!supplied || supplied !== webhookSecret) {
+      return res.status(401).json({ ok: false, error: 'Unauthorized ManyChat webhook' });
+    }
+  }
   const body = req.body || {};
   const { platform, channel } = resolveChannelMeta(body);
   try {

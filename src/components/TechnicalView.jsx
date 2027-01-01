@@ -24,9 +24,9 @@ export function TechnicalView({ dashboard, loadingDash, status, onAskAI, onNavig
     setLoadingBrain(true);
     try {
       const [stRes, memRes, prRes] = await Promise.allSettled([
-        fetch('/api/maya/status').then((r) => r.json()),
-        fetch('/api/maya/memory').then((r) => r.json()),
-        fetch('/api/maya/self-heal/prs').then((r) => r.json()),
+        fetch('/api/maya/status', { credentials: 'same-origin' }).then((r) => r.json()),
+        fetch('/api/maya/memory', { credentials: 'same-origin' }).then((r) => r.json()),
+        fetch('/api/maya/self-heal/prs', { credentials: 'same-origin' }).then((r) => r.json()),
       ]);
       if (stRes.status === 'fulfilled' && stRes.value?.ok) setMayaStatus(stRes.value);
       if (memRes.status === 'fulfilled' && memRes.value?.ok) setMemories(memRes.value.items || []);
@@ -48,15 +48,19 @@ export function TechnicalView({ dashboard, loadingDash, status, onAskAI, onNavig
     if (!text || savingRule) return;
     setSavingRule(true);
     try {
-      const res = await fetch('/api/maya/memory', {
+      const response = await fetch('/api/maya/memory', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scope: 'owner_rule', text }),
-      }).then((r) => r.json());
-      if (res?.ok) {
-        setNewRule('');
-        await loadBrain();
+      });
+      const res = await response.json().catch(() => ({}));
+      if (!response.ok || !res?.ok) {
+        window.alert(res?.error || `Failed to save rule (${response.status})`);
+        return;
       }
+      setNewRule('');
+      await loadBrain();
     } finally {
       setSavingRule(false);
     }

@@ -18,7 +18,7 @@ function getDashboardPassword() {
 function getSigningSecret() {
   const seed =
     process.env.DASHBOARD_AUTH_SECRET ||
-    process.env.DASHBOARD_PASSWORD ||
+    getDashboardPassword() ||
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     'guruji-travel-jarvis-session-key';
   return crypto.createHash('sha256').update(String(seed)).digest('hex');
@@ -78,17 +78,30 @@ export function isPublicApiPath(req) {
   const p = String(req.path || req.originalUrl || '').split('?')[0];
   // 1. Auth endpoints
   if (p === '/api/auth/login' || p === '/api/auth/logout' || p === '/api/auth/session') return true;
-  // 2. Remote MCP + OAuth endpoints (enforce their own OAuth 2.0 Bearer + RBAC)
+  // 2. Remote MCP + OAuth endpoints (enforce their own OAuth 2.0 Bearer + RBAC / owner session on /authorize)
   if (p === '/api/mcp' || p.startsWith('/api/mcp/')) return true;
-  // 3. Verified external webhooks (Meta X-Hub-Signature-256 / Verify Token / ManyChat)
-  if (p === '/api/whatsapp/webhook' || p.startsWith('/api/webhooks/')) return true;
-  // 4. Public poster image fetch (required by Meta WhatsApp / Instagram Graph API servers)
+  // 3. Verified external webhooks (exact paths — never exempt /api/webhooks/manychat/send)
+  if (p === '/api/whatsapp/webhook' || p === '/api/webhooks/meta' || p === '/api/webhooks/manychat') return true;
+  // 4. Public website lead intake form
+  if (req.method === 'POST' && p === '/api/leads/website') return true;
+  // 5. Plivo voice call webhooks & audio stream (required by Plivo cloud callbacks)
+  if (
+    p === '/api/calls/answer' ||
+    p === '/api/calls/respond' ||
+    p === '/api/sainik-calls/answer' ||
+    p === '/api/sainik-calls/respond' ||
+    (req.method === 'GET' && (p === '/api/sainik-calls/audio' || p === '/api/sainik-calls/audio.mp3'))
+  ) {
+    return true;
+  }
+  // 6. Public poster image fetch & invoice PDF fetch (required by Meta WhatsApp / Instagram Graph API servers)
   if (req.method === 'GET' && p.startsWith('/api/posters/')) return true;
-  // 5. Token-signed private asset fetch (enforces ?token= inside route)
+  if (req.method === 'GET' && /^\/api\/invoices\/[^/]+\/pdf$/i.test(p)) return true;
+  // 7. Token-signed private asset fetch (enforces ?token= inside route)
   if (req.method === 'GET' && p.startsWith('/api/jarvis/assets/')) return true;
-  // 6. Durable scheduler cron tick (enforces CRON_SECRET inside route)
+  // 8. Durable scheduler cron tick (enforces CRON_SECRET inside route)
   if (p === '/api/jarvis/scheduler/tick') return true;
-  // 7. Google OAuth callback
+  // 9. Google OAuth callback
   if (p === '/api/google/callback' || p === '/api/google/oauth/callback') return true;
   return false;
 }
@@ -104,6 +117,8 @@ export async function requireApiAuth(req, res, next) {
   if (isPublicApiPath(req)) return next();
 
   // 1. Check Bearer / Agent Key first (for external AI agents or automated REST clients)
+  // Default-deny external agent tokens outside /api/jarvis and /api/mcp so read-only keys
+  // can never mutate owner-only routes (bookings, leads, gmail, ads, whatsapp, self-heal, etc.).
   const hasAgentHeader = Boolean(req.headers.authorization || req.headers['x-jarvis-agent-key']);
   if (hasAgentHeader) {
     const auth = await authenticateAgentRequest(req);
@@ -111,6 +126,18 @@ export async function requireApiAuth(req, res, next) {
       return res.status(auth.status || 401).json({
         ok: false,
         error: auth.error || 'Unauthorized AI Agent credentials.',
+      });
+    }
+    const reqPath = String(req.path || req.originalUrl || '').split('?')[0];
+    const isAgentAllowedRoute =
+      reqPath === '/api/jarvis' ||
+      reqPath.startsWith('/api/jarvis/') ||
+      reqPath === '/api/mcp' ||
+      reqPath.startsWith('/api/mcp/');
+    if (!isAgentAllowedRoute) {
+      return res.status(403).json({
+        ok: false,
+        error: 'External AI agent tokens are restricted to /api/mcp and /api/jarvis routes.',
       });
     }
     req.authPrincipal = auth.principal;

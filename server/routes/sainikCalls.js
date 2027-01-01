@@ -131,7 +131,7 @@ async function synthesizeElevenLabs(text, { debug = false } = {}) {
                 ok: true,
                 voiceId,
                 model: modelId,
-                format: 'mp3_44100_128',
+                format: 'mp3_44100_64',
                 status: ttsRes.status,
                 audioBytes: buf.length,
                 ...(monikaNote ? { monikaNote } : {}),
@@ -190,8 +190,27 @@ function isHardOptOut(speech) {
   );
 }
 
-// Download Plivo recorded audio turn (tries direct GET, then Basic Auth fallback)
+// Download Plivo recorded audio turn (SSRF-safe host allowlist before optional Basic Auth)
+function isAllowedPlivoRecordingUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'plivo.com' ||
+      host.endsWith('.plivo.com') ||
+      host === 's3.amazonaws.com' ||
+      /^s3[.-][a-z0-9-]+\.amazonaws\.com$/i.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function downloadPlivoRecording(recordUrl) {
+  if (!isAllowedPlivoRecordingUrl(recordUrl)) {
+    throw new Error('Disallowed recording URL host or protocol');
+  }
   let res = await fetch(recordUrl);
   if (!res.ok && isPlivoConfigured) {
     const authHeader =

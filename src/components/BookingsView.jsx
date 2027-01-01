@@ -64,22 +64,32 @@ export function BookingsView({ onDataMutated, onAskAI }) {
       setForm(EMPTY_FORM);
       await load();
       onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not create booking.');
     } finally {
       setSaving(false);
     }
   };
 
   const handleQuickStatus = async (id, booking_status) => {
-    await api.updateBooking(id, { booking_status });
-    await load();
-    onDataMutated?.();
+    try {
+      await api.updateBooking(id, { booking_status });
+      await load();
+      onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not update booking status.');
+    }
   };
 
   const handleDelete = async (id, ref) => {
     if (!window.confirm(`Delete booking ${ref}?`)) return;
-    await api.deleteBooking(id);
-    await load();
-    onDataMutated?.();
+    try {
+      await api.deleteBooking(id);
+      await load();
+      onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not delete booking.');
+    }
   };
 
   return (

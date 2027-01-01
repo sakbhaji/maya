@@ -1,11 +1,20 @@
+let unauthorizedHandler = null;
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = typeof fn === 'function' ? fn : null;
+}
+
 async function request(url, options = {}) {
+  const { headers, ...rest } = options;
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
+    ...rest,
+    headers: { 'Content-Type': 'application/json', ...(headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && data.authRequired && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
     err.authRequired = Boolean(data.authRequired);
@@ -155,22 +164,28 @@ export const api = {
   transcribeAudio: async (blob) => {
     const res = await fetch('/api/voice/transcribe', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': blob.type || 'audio/webm' },
       body: blob,
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `Voice transcription failed (${res.status})`);
+    if (!res.ok) {
+      if (res.status === 401 && data.authRequired && unauthorizedHandler) unauthorizedHandler();
+      throw new Error(data.error || `Voice transcription failed (${res.status})`);
+    }
     return data.transcript || '';
   },
 
   speakText: async (text) => {
     const res = await fetch('/api/voice/speak', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && data.authRequired && unauthorizedHandler) unauthorizedHandler();
       throw new Error(data.error || `Voice synthesis failed (${res.status})`);
     }
     return res.blob();

@@ -44,15 +44,14 @@ let emergencyStopState = {
 };
 
 export async function isEmergencyStopped() {
-  if (emergencyStopState.on) return { ...emergencyStopState };
   if (supabase) {
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('maya_memory')
         .select('text, updated_at, source')
         .eq('id', 'system_emergency_stop')
         .maybeSingle();
-      if (data?.text) {
+      if (!error && data?.text) {
         const parsed = JSON.parse(data.text);
         emergencyStopState = {
           on: Boolean(parsed.on),
@@ -62,8 +61,11 @@ export async function isEmergencyStopped() {
         };
         return { ...emergencyStopState };
       }
+      if (!error && data === null) {
+        emergencyStopState = { on: false, reason: '', actor: '', updatedAt: null };
+      }
     } catch {
-      // Fallback cleanly to in-memory state if table not yet migrated
+      // Fallback cleanly to in-memory state if table not yet migrated/accessible
     }
   }
   return { ...emergencyStopState };

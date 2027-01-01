@@ -156,7 +156,7 @@ export function SkillLibrarySection() {
           </span>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-purple-500/15 text-purple-300 border border-purple-500/30">
             <Zap className="w-3.5 h-3.5" />
-            {summary.totalTokensSaved.toLocaleString()} Tokens Saved
+            {Number(summary.totalTokensSaved || 0).toLocaleString()} Tokens Saved
           </span>
           <button
             onClick={loadSkills}

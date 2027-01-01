@@ -14,6 +14,11 @@ const PROTECTED_FILES = new Set([
   'server/services/mayaPolicy.js',
   'server/services/mayaSelfHeal.js',
   'server/config.js',
+  'server/middleware/authGuard.js',
+  'server/services/agentAuth.js',
+  'server/services/agentStore.js',
+  'server/routes/mcp.js',
+  'server/routes/whatsapp.js',
 ]);
 
 async function fetchWithTimeout(fetchFn, url, options = {}, timeoutMs = HTTP_TIMEOUT_MS) {

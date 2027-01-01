@@ -150,17 +150,17 @@ export function WhatsAppExpensesView() {
         </div>
         <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Total Message Volume</div>
-          <div className="text-2xl font-semibold text-[var(--text-primary)] mt-1">{totals.total_volume.toLocaleString()}</div>
+          <div className="text-2xl font-semibold text-[var(--text-primary)] mt-1">{Number(totals.total_volume || 0).toLocaleString()}</div>
           <div className="text-[11px] text-[var(--text-muted)] mt-1">Reported by Meta WABA</div>
         </div>
         <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Billable Messages</div>
-          <div className="text-2xl font-semibold text-amber-600 dark:text-amber-400 mt-1">{totals.billable_volume.toLocaleString()}</div>
+          <div className="text-2xl font-semibold text-amber-600 dark:text-amber-400 mt-1">{Number(totals.billable_volume || 0).toLocaleString()}</div>
           <div className="text-[11px] text-[var(--text-muted)] mt-1">Templates & paid categories</div>
         </div>
         <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-4">
           <div className="text-[11px] font-medium text-[var(--text-muted)]">Free Service Window</div>
-          <div className="text-2xl font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{totals.free_volume.toLocaleString()}</div>
+          <div className="text-2xl font-semibold text-emerald-600 dark:text-emerald-400 mt-1">{Number(totals.free_volume || 0).toLocaleString()}</div>
           <div className="text-[11px] text-[var(--text-muted)] mt-1">Zero-cost 24h replies</div>
         </div>
       </div>

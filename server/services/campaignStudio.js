@@ -309,7 +309,24 @@ export async function listCampaignDrafts() {
  * Publishes an explicitly client-approved campaign draft to Meta Ads as PAUSED
  * (so zero accidental ad spend occurs until activated in Meta Ads Manager or Dashboard).
  */
-export async function publishApprovedCampaignDraft(taskId, approvedBy = 'Client', posterBase64 = '') {
+export async function publishApprovedCampaignDraft(
+  taskIdOrOptions,
+  approvedByArg = 'Client',
+  posterBase64Arg = ''
+) {
+  const isOpts = taskIdOrOptions && typeof taskIdOrOptions === 'object';
+  const taskId = isOpts ? taskIdOrOptions.taskId : taskIdOrOptions;
+  const approvedByClient = isOpts ? taskIdOrOptions.approvedByClient === true : true;
+  const approvedBy = isOpts ? taskIdOrOptions.approvedByName || 'Client' : approvedByArg || 'Client';
+  const posterBase64 = isOpts
+    ? taskIdOrOptions.posterDataUrl || taskIdOrOptions.posterBase64 || ''
+    : posterBase64Arg || '';
+  const draftOverride = isOpts ? taskIdOrOptions.draftOverride || null : null;
+
+  if (!approvedByClient) {
+    throw new Error('Explicit client approval (approvedByClient: true) is required before publishing any ad.');
+  }
+
   const token = config.metaSystemUserToken || config.metaPageAccessToken;
   const adAccountId = config.metaAdAccountId;
   const version = config.metaGraphApiVersion || 'v27.0';
@@ -321,8 +338,8 @@ export async function publishApprovedCampaignDraft(taskId, approvedBy = 'Client'
     };
   }
 
-  let draft = null;
-  if (supabase && taskId) {
+  let draft = draftOverride;
+  if (!draft && supabase && taskId) {
     const { data } = await supabase.from('ai_agent_tasks').select('*').eq('id', taskId).single();
     if (data?.notes) {
       try {

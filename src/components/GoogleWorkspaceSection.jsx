@@ -62,6 +62,7 @@ export function GoogleWorkspaceSection({ onAskAI }) {
       const res = await api.getGoogleOverview(acct);
       setOverview(res);
       if (res?.activeAccount?.email && !acct) {
+        initializedAccountRef.current = res.activeAccount.email;
         setSelectedAccount(res.activeAccount.email);
       }
     } catch (err) {
@@ -72,7 +73,12 @@ export function GoogleWorkspaceSection({ onAskAI }) {
     }
   }, []);
 
+  const initializedAccountRef = React.useRef('');
   useEffect(() => {
+    if (selectedAccount && initializedAccountRef.current === selectedAccount) {
+      initializedAccountRef.current = '';
+      return;
+    }
     loadOverview(selectedAccount);
   }, [loadOverview, selectedAccount]);
 

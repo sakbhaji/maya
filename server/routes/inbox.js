@@ -258,7 +258,7 @@ router.get('/conversations', async (req, res) => {
     const searchQuery = String(req.query.search || '').trim().toLowerCase();
 
     const [{ data: leads, error: leadsErr }, { data: waMsgsDesc, error: waErr }] = await Promise.all([
-      supabase.from('leads').select('*').order('created_at', { ascending: false }).limit(150),
+      supabase.from('leads').select('*').order('updated_at', { ascending: false }).limit(200),
       supabase.from('whatsapp_messages').select('*').order('created_at', { ascending: false }).limit(500),
     ]);
 

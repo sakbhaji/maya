@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { api } from './api';
+import { api, setUnauthorizedHandler } from './api';
 import { Sidebar } from './components/Sidebar';
 import { AIChatView } from './components/AIChatView';
 import { InboxView } from './components/InboxView';
@@ -16,13 +16,17 @@ import { WhatsAppExpensesView } from './components/WhatsAppExpensesView';
 import { LoginGate } from './components/LoginGate';
 
 export default function App() {
-  if (typeof window !== 'undefined' && window.location.pathname.startsWith('/sainik-caller')) {
-    return <SainikCallerView />;
-  }
+  const isSainikRoute =
+    typeof window !== 'undefined' && window.location.pathname.startsWith('/sainik-caller');
 
   // Dashboard Home Page is dedicated exclusively to MAYA
   const [activeTab, setActiveTab] = useState('chat');
-  const [authState, setAuthState] = useState({ checking: true, authenticated: false, passwordProtected: false });
+  const [authState, setAuthState] = useState({
+    checking: true,
+    authenticated: false,
+    passwordProtected: false,
+    error: '',
+  });
   const [theme, setTheme] = useState(() => {
     if (typeof window !== 'undefined') {
       return window.localStorage.getItem('maya_theme_v2') || 'light';
@@ -51,18 +55,29 @@ export default function App() {
         checking: false,
         authenticated: Boolean(s.authenticated),
         passwordProtected: Boolean(s.passwordProtected),
+        error: '',
       });
-    } catch {
-      setAuthState({ checking: false, authenticated: true, passwordProtected: false });
+    } catch (err) {
+      // Fail closed on network/server errors instead of unlocking the dashboard
+      setAuthState({
+        checking: false,
+        authenticated: false,
+        passwordProtected: true,
+        error: err?.message || 'Unable to verify session. Please retry.',
+      });
     }
   }, []);
 
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setAuthState({ checking: false, authenticated: false, passwordProtected: true, error: '' });
+    });
     checkSession();
+    return () => setUnauthorizedHandler(null);
   }, [checkSession]);
 
   const fetchAll = useCallback(async () => {
-    if (!authState.authenticated) return;
+    if (!authState.authenticated || isSainikRoute) return;
     setRefreshing(true);
     try {
       const [stRes, dashRes] = await Promise.allSettled([api.getStatus(), api.getDashboard()]);
@@ -74,17 +89,17 @@ export default function App() {
       setLoadingDash(false);
       setRefreshing(false);
     }
-  }, [authState.authenticated]);
+  }, [authState.authenticated, isSainikRoute]);
 
   useEffect(() => {
-    if (authState.authenticated) {
+    if (authState.authenticated && !isSainikRoute) {
       fetchAll();
     }
-  }, [authState.authenticated, fetchAll]);
+  }, [authState.authenticated, isSainikRoute, fetchAll]);
 
   const handleLogout = async () => {
     await api.authLogout().catch(() => {});
-    setAuthState((prev) => ({ ...prev, authenticated: !prev.passwordProtected }));
+    setAuthState((prev) => ({ ...prev, authenticated: !prev.passwordProtected, error: '' }));
   };
 
   if (authState.checking) {
@@ -95,8 +110,29 @@ export default function App() {
     );
   }
 
+  if (authState.error) {
+    return (
+      <div className="min-h-screen mac-canvas flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-sm font-medium text-[var(--text-primary)]">{authState.error}</p>
+        <button
+          onClick={() => {
+            setAuthState((prev) => ({ ...prev, checking: true, error: '' }));
+            checkSession();
+          }}
+          className="mac-btn-primary px-4 py-2 rounded-[10px] text-xs font-medium cursor-pointer"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
   if (authState.passwordProtected && !authState.authenticated) {
     return <LoginGate onAuthenticated={checkSession} />;
+  }
+
+  if (isSainikRoute) {
+    return <SainikCallerView />;
   }
 
   const handleAskAI = (prompt) => {

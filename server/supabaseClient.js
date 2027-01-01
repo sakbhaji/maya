@@ -363,10 +363,12 @@ export const db = {
         query = query.eq('lead_source', filters.lead_source);
       }
       if (filters.search) {
-        const q = filters.search.replace(/[%_]/g, '');
-        query = query.or(
-          `client_name.ilike.%${q}%,destination.ilike.%${q}%,booking_ref.ilike.%${q}%,airline_or_provider.ilike.%${q}%`
-        );
+        const q = String(filters.search).replace(/[%_,.()*\\]/g, '').trim();
+        if (q) {
+          query = query.or(
+            `client_name.ilike.%${q}%,destination.ilike.%${q}%,booking_ref.ilike.%${q}%,airline_or_provider.ilike.%${q}%`
+          );
+        }
       }
       if (filters.limit) {
         query = query.limit(Number(filters.limit));
@@ -513,10 +515,12 @@ export const db = {
         query = query.eq('service_interest', filters.service_interest);
       }
       if (filters.search) {
-        const q = filters.search.replace(/[%_]/g, '');
-        query = query.or(
-          `client_name.ilike.%${q}%,route_or_destination.ilike.%${q}%,phone.ilike.%${q}%,notes.ilike.%${q}%`
-        );
+        const q = String(filters.search).replace(/[%_,.()*\\]/g, '').trim();
+        if (q) {
+          query = query.or(
+            `client_name.ilike.%${q}%,route_or_destination.ilike.%${q}%,phone.ilike.%${q}%,notes.ilike.%${q}%`
+          );
+        }
       }
       if (filters.limit) {
         query = query.limit(Number(filters.limit));
@@ -822,21 +826,24 @@ export const db = {
     const cap = Math.max(1, Math.min(40, Number(limit) || 20));
     const q = String(query || '').trim();
     if (supabase) {
-      const [{ data: sessions }, msgRes] = await Promise.all([
-        supabase.from('chat_sessions').select('id, title, updated_at').neq('title', '__MAYA_LIVING_MEMORY__').neq('title', '__MAYA_POSTER_STORE__').neq('title', '__JARVIS_AGENT_STORE__').order('updated_at', { ascending: false }).limit(60),
-        q
-          ? supabase
-              .from('chat_messages')
-              .select('id, session_id, role, content, created_at')
-              .ilike('content', `%${q.replace(/[%_]/g, '')}%`)
-              .order('created_at', { ascending: false })
-              .limit(cap)
-          : supabase
-              .from('chat_messages')
-              .select('id, session_id, role, content, created_at')
-              .order('created_at', { ascending: false })
-              .limit(cap),
-      ]);
+      const { data: sessions } = await supabase
+        .from('chat_sessions')
+        .select('id, title, updated_at')
+        .neq('title', '__MAYA_LIVING_MEMORY__')
+        .neq('title', '__MAYA_POSTER_STORE__')
+        .neq('title', '__JARVIS_AGENT_STORE__')
+        .order('updated_at', { ascending: false })
+        .limit(60);
+      const allowedSessionIds = (sessions || []).map((s) => s.id).filter(Boolean);
+      if (allowedSessionIds.length === 0) return [];
+      const sanitizedQ = q.replace(/[%_,.()*\\]/g, '').trim();
+      const msgQuery = supabase
+        .from('chat_messages')
+        .select('id, session_id, role, content, created_at')
+        .in('session_id', allowedSessionIds)
+        .order('created_at', { ascending: false })
+        .limit(cap);
+      const msgRes = sanitizedQ ? await msgQuery.ilike('content', `%${sanitizedQ}%`) : await msgQuery;
       if (msgRes.error) throw new Error(msgRes.error.message);
       const titleById = new Map((sessions || []).map((s) => [s.id, s.title]));
       return (msgRes.data || []).map((m) => ({

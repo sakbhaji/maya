@@ -51,10 +51,19 @@ export function buildOAuthServerMetadata(req) {
 }
 
 // 1. Dynamic Client Registration (RFC 7591 — used by ChatGPT / OpenAI MCP connectors)
+const registeredOAuthClients = new Map();
+
 router.post('/oauth/register', async (req, res) => {
   const clientName = String(req.body?.client_name || 'ChatGPT Remote MCP Client').slice(0, 120);
-  const redirectUris = Array.isArray(req.body?.redirect_uris) ? req.body.redirect_uris : [];
+  const redirectUris = Array.isArray(req.body?.redirect_uris)
+    ? req.body.redirect_uris.map((u) => String(u || '').trim()).filter((u) => /^https?:\/\//i.test(u))
+    : [];
   const oauthClientId = `gt_oauth_${crypto.randomBytes(8).toString('hex')}`;
+  registeredOAuthClients.set(oauthClientId, { redirectUris, clientName, createdAt: Date.now() });
+  if (registeredOAuthClients.size > 500) {
+    const oldestKey = registeredOAuthClients.keys().next().value;
+    if (oldestKey) registeredOAuthClients.delete(oldestKey);
+  }
   return res.status(201).json({
     client_id: oauthClientId,
     client_name: clientName,
@@ -66,10 +75,73 @@ router.post('/oauth/register', async (req, res) => {
   });
 });
 
+function hasValidOwnerSessionCookie(req) {
+  const cookieHeader = String(req.headers.cookie || '');
+  const parts = {};
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    parts[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+  }
+  const token = parts.gt_session;
+  if (!token || !token.includes('.')) return false;
+  const [encoded, sig] = token.split('.');
+  const pwd = String(process.env.DASHBOARD_PASSWORD || process.env.JARVIS_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || '').trim();
+  if (!pwd) return true;
+  const seed = process.env.DASHBOARD_AUTH_SECRET || pwd;
+  const secret = crypto.createHash('sha256').update(String(seed)).digest('hex');
+  const expected = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  const bufA = Buffer.from(sig || '', 'utf8');
+  const bufB = Buffer.from(expected, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    return Boolean(payload?.exp && payload.exp >= Date.now());
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedRedirectUri(oauthClientId, redirectUri) {
+  if (!redirectUri) return true;
+  if (!/^https?:\/\//i.test(redirectUri)) return false;
+  const registered = registeredOAuthClients.get(oauthClientId);
+  if (registered && registered.redirectUris.length > 0) {
+    return registered.redirectUris.includes(redirectUri);
+  }
+  // Allow only trusted OpenAI/ChatGPT callbacks or same-origin when not dynamically registered
+  try {
+    const parsed = new URL(redirectUri);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'chat.openai.com' ||
+      host === 'chatgpt.com' ||
+      host === 'platform.openai.com' ||
+      host.endsWith('.openai.com') ||
+      host.endsWith('.chatgpt.com') ||
+      host === 'www.gurujitravel.online' ||
+      host === 'gurujitravel.online' ||
+      host === 'localhost' ||
+      host === '127.0.0.1'
+    );
+  } catch {
+    return false;
+  }
+}
+
 // 2. OAuth Authorization Consent Screen (GET shows clean consent UI, POST issues PKCE code)
 router.get('/oauth/authorize', (req, res) => {
+  if (!hasValidOwnerSessionCookie(req)) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.status(401).send(
+      '<!doctype html><html><body style="font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#f5f5f7;"><div style="background:#fff;padding:28px;border-radius:16px;max-width:420px;border:1px solid #e5e5ea;"><h2>Owner Sign-In Required</h2><p style="color:#6e6e73;">Please sign in to the <a href="/">Guruji Travel Dashboard</a> first, then retry authorizing this AI Agent.</p></div></body></html>'
+    );
+  }
   const clientId = String(req.query.client_id || 'mcp_client');
   const redirectUri = String(req.query.redirect_uri || '');
+  if (!isAllowedRedirectUri(clientId, redirectUri)) {
+    return res.status(400).json({ error: 'invalid_request', error_description: 'Disallowed redirect_uri.' });
+  }
   const state = String(req.query.state || '');
   const scope = String(req.query.scope || 'read write schedule');
   const codeChallenge = String(req.query.code_challenge || '');
@@ -119,6 +191,9 @@ router.get('/oauth/authorize', (req, res) => {
 });
 
 router.post('/oauth/authorize', express.urlencoded({ extended: true }), (req, res) => {
+  if (!hasValidOwnerSessionCookie(req)) {
+    return res.status(401).json({ error: 'access_denied', error_description: 'Owner dashboard login required to authorize AI agents.' });
+  }
   const oauthClientId = String(req.body?.client_id || 'mcp_client');
   const redirectUri = String(req.body?.redirect_uri || '');
   const state = String(req.body?.state || '');
@@ -127,13 +202,20 @@ router.post('/oauth/authorize', express.urlencoded({ extended: true }), (req, re
   const rawScopes = req.body?.scopes;
   const scopes = Array.isArray(rawScopes) ? rawScopes : rawScopes ? [rawScopes] : ['read'];
 
+  if (!isAllowedRedirectUri(oauthClientId, redirectUri)) {
+    return res.status(400).json({ error: 'invalid_request', error_description: 'Disallowed redirect_uri.' });
+  }
+  if (!codeChallenge || codeChallengeMethod !== 'S256') {
+    return res.status(400).json({ error: 'invalid_request', error_description: 'PKCE S256 code_challenge is required.' });
+  }
+
   const code = issueOAuthAuthCode({
     clientId: DEFAULT_CLIENT_ID,
     oauthClientId,
     redirectUri,
     scopes,
     codeChallenge,
-    codeChallengeMethod,
+    codeChallengeMethod: 'S256',
   });
 
   if (redirectUri && /^https?:\/\//i.test(redirectUri)) {
@@ -159,26 +241,9 @@ router.post('/oauth/token', express.urlencoded({ extended: true }), async (req, 
     }
 
     if (grantType === 'client_credentials') {
-      const clientIdParam = String(req.body?.client_id || '');
-      const existing = await agentStore.findCredentialByOAuthClientId(clientIdParam);
-      if (!existing || existing.status !== 'active') {
-        return res.status(401).json({ error: 'invalid_client', error_description: 'Client not found or inactive' });
-      }
-      const scopes = String(req.body?.scope || existing.scopes.join(' '))
-        .split(/\s+/)
-        .filter((s) => existing.scopes.includes(s));
-      const minted = await createAgentCredential({
-        clientId: existing.client_id,
-        name: `${existing.name} (Token)`,
-        role: existing.role,
-        scopes: scopes.length ? scopes : existing.scopes,
-        expiresInDays: 7,
-      });
-      return res.json({
-        access_token: minted.access_token,
-        token_type: 'Bearer',
-        expires_in: 7 * 86400,
-        scope: minted.scopes.join(' '),
+      return res.status(401).json({
+        error: 'unauthorized_client',
+        error_description: 'Use authorization_code with PKCE S256 or an owner-issued Bearer API key.',
       });
     }
 

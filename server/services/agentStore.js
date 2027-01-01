@@ -169,10 +169,10 @@ async function hydrateFallbackKind(kind, clientId = null) {
       .select('content')
       .eq('session_id', sessionId)
       .ilike('content', `%"__jarvis_kind":"${kind}"%`)
-      .order('created_at', { ascending: true })
-      .limit(400);
+      .order('created_at', { ascending: false })
+      .limit(500);
     const map = new Map();
-    for (const row of data || []) {
+    for (const row of (data || []).slice().reverse()) {
       try {
         const parsed = JSON.parse(row.content);
         if (parsed.__jarvis_kind !== kind) continue;

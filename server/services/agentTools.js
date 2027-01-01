@@ -927,7 +927,7 @@ export async function invokeAgentTool({
               asset_url: null,
               status: 'uploaded',
               source: 'private_asset',
-              created_at: a.createdAt || new Date().toISOString(),
+              created_at: a.created_at || a.createdAt || new Date().toISOString(),
             });
           }
         }

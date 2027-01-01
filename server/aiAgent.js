@@ -979,15 +979,18 @@ async function executeTool(name, args = {}, context = {}) {
       const posterAttachment = (context.attachments || []).find((a) =>
         String(a.mimeType || '').startsWith('image/')
       );
+      const rawDataUrl = String(posterAttachment?.dataUrl || '');
+      const dataUrlMatch = rawDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
       const draft = await generateCampaignDraft({
-        campaignName: args.campaign_name || `Guruji Travel — ${args.target_region || 'Canada'} AI Campaign`,
-        offerSummary: args.campaign_goal,
-        targetRegion: args.target_region || 'Ontario, Canada',
-        dailyBudget: Number(args.daily_budget_cad) || 20,
-        objective: args.objective || 'OUTCOME_LEADS',
+        goal: args.campaign_goal || args.objective || 'OUTCOME_LEADS',
+        offer: args.offer_summary || args.campaign_goal || args.campaign_name || 'Guruji Travel Flight Deals',
+        audience: args.target_audience || '',
+        regions: args.target_region || 'Ontario, Canada',
+        dailyBudgetCad: Number(args.daily_budget_cad) || 20,
         language: args.language || 'English + Hinglish',
         posterName: posterAttachment?.name || null,
-        posterDataUrl: posterAttachment?.dataUrl || null,
+        posterMimeType: dataUrlMatch ? dataUrlMatch[1] : posterAttachment?.mimeType || '',
+        posterBase64: dataUrlMatch ? dataUrlMatch[2] : '',
       });
       return {
         data: draft,

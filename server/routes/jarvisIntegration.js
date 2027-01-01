@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import { agentStore, DEFAULT_CLIENT_ID } from '../services/agentStore.js';
 import { authenticateAgentRequest, createAgentCredential } from '../services/agentAuth.js';
@@ -71,9 +72,15 @@ router.get('/assets/:id', async (req, res) => {
 router.all('/scheduler/tick', async (req, res) => {
   try {
     const cronSecret = (process.env.CRON_SECRET || '').trim();
-    if (cronSecret) {
-      const auth = String(req.headers.authorization || '');
-      if (auth !== `Bearer ${cronSecret}`) {
+    if (!cronSecret) {
+      if (process.env.VERCEL || process.env.NODE_ENV === 'production') {
+        console.error('[Scheduler Tick] CRON_SECRET is not set in production.');
+        return res.status(503).json({ ok: false, error: 'CRON_SECRET is not configured on the server.' });
+      }
+    } else {
+      const expected = Buffer.from(`Bearer ${cronSecret}`, 'utf8');
+      const supplied = Buffer.from(String(req.headers.authorization || ''), 'utf8');
+      if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
         return res.status(401).json({ ok: false, error: 'Unauthorized cron tick' });
       }
     }
@@ -381,6 +388,12 @@ router.post('/approvals/:id/resolve', async (req, res) => {
     const note = String(req.body?.note || '');
     const executePublish = Boolean(req.body?.executePublish);
 
+    const existingApprovals = await agentStore.listApprovals(req.clientId, 'all');
+    const current = existingApprovals.find((a) => a.id === req.params.id);
+    if (current?.status === 'executed') {
+      return res.status(409).json({ ok: false, error: 'Approval has already been executed.' });
+    }
+
     const resolved = await agentStore.resolveApproval(req.clientId, req.params.id, {
       decision,
       reviewedBy: req.body?.reviewedBy || 'Owner (Dashboard)',
@@ -395,17 +408,26 @@ router.post('/approvals/:id/resolve', async (req, res) => {
       (resolved.payload?.posterId || resolved.payload?.imageUrl)
     ) {
       const fullCaption = [resolved.payload?.caption, resolved.payload?.hashtags].filter(Boolean).join('\n\n');
-      publishResult = await publishInstagramPost({
-        posterId: resolved.payload?.posterId || '',
-        imageUrl: resolved.payload?.imageUrl || '',
-        caption: fullCaption,
-        approvedByClient: true,
-      });
-      await agentStore.resolveApproval(req.clientId, req.params.id, {
-        decision: 'executed',
-        reviewedBy: 'Owner (Dashboard)',
-        note: `Published to Instagram (${publishResult.instagramMediaId})`,
-      });
+      try {
+        publishResult = await publishInstagramPost({
+          posterId: resolved.payload?.posterId || '',
+          imageUrl: resolved.payload?.imageUrl || '',
+          caption: fullCaption,
+          approvedByClient: true,
+        });
+        await agentStore.resolveApproval(req.clientId, req.params.id, {
+          decision: 'executed',
+          reviewedBy: 'Owner (Dashboard)',
+          note: `Published to Instagram (${publishResult.instagramMediaId})`,
+        });
+      } catch (pubErr) {
+        await agentStore.resolveApproval(req.clientId, req.params.id, {
+          decision: 'pending',
+          reviewedBy: 'System',
+          note: `Publish failed: ${pubErr.message}`,
+        }).catch(() => {});
+        return res.status(502).json({ ok: false, error: `Instagram publish failed: ${pubErr.message}`, approval: resolved });
+      }
     }
 
     await agentStore.appendAuditLog({

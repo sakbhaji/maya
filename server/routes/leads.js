@@ -93,7 +93,7 @@ router.get('/stats', async (_req, res) => {
         supabase
           .from('follow_ups')
           .select('id, status')
-          .eq('status', 'Pending'),
+          .in('status', ['scheduled', 'pending', 'Pending']),
         supabase
           .from('call_logs')
           .select('id')
@@ -178,14 +178,19 @@ router.post('/website', async (req, res) => {
     if (supabase && (phoneTail || email)) {
       const filters = [];
       if (phoneTail) filters.push(`phone.ilike.%${phoneTail}%`);
-      if (email) filters.push(`email.ilike.${email}`);
-      const { data } = await supabase
-        .from('leads')
-        .select('*')
-        .or(filters.join(','))
-        .limit(1)
-        .maybeSingle();
-      existing = data || null;
+      const safeEmail = email.replace(/[%_,.()*\\]/g, '').trim();
+      if (safeEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(safeEmail)) {
+        filters.push(`email.ilike.${safeEmail}`);
+      }
+      if (filters.length > 0) {
+        const { data } = await supabase
+          .from('leads')
+          .select('*')
+          .or(filters.join(','))
+          .limit(1)
+          .maybeSingle();
+        existing = data || null;
+      }
     }
 
     let lead;
