@@ -81,6 +81,24 @@ export const api = {
   updateBooking: (id, body) => request(`/api/bookings/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteBooking: (id) => request(`/api/bookings/${id}`, { method: 'DELETE' }),
 
+  // Quotes & Flight Comparison Pipeline
+  searchQuoteFlights: (body) =>
+    request('/api/quotes/search-flights', { method: 'POST', body: JSON.stringify(body) }),
+  getQuotes: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/quotes${qs ? `?${qs}` : ''}`);
+  },
+  createQuote: (body) => request('/api/quotes', { method: 'POST', body: JSON.stringify(body) }),
+  updateQuote: (id, body) => request(`/api/quotes/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteQuote: (id) => request(`/api/quotes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  sendQuoteWhatsApp: (id, body = {}) =>
+    request(`/api/quotes/${encodeURIComponent(id)}/send-whatsapp`, { method: 'POST', body: JSON.stringify(body) }),
+  acceptQuoteToBooking: (id, body = {}) =>
+    request(`/api/quotes/${encodeURIComponent(id)}/accept-to-booking`, { method: 'POST', body: JSON.stringify(body) }),
+  getDailyOwnerReport: (hours = 24) => request(`/api/quotes/daily-report?hours=${hours}`),
+  sendDailyOwnerReport: (body = {}) =>
+    request('/api/quotes/daily-report/send', { method: 'POST', body: JSON.stringify(body) }),
+
   getLeads: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return request(`/api/leads${qs ? `?${qs}` : ''}`);

@@ -2,6 +2,7 @@ import { config } from '../config.js';
 import { supabase } from '../supabaseClient.js';
 import { agentStore, DEFAULT_CLIENT_ID } from './agentStore.js';
 import { generateMarketingPoster, sendWhatsAppImagePreview } from './posterStudio.js';
+import { sendDailyOwnerReport } from './dailyReportService.js';
 import { sendWhatsAppTemplate } from '../routes/whatsapp.js';
 import { runDueScheduledPosts } from './contentCalendarService.js';
 
@@ -306,6 +307,11 @@ export async function executeScheduledJob(clientId = DEFAULT_CLIENT_ID, job, { f
     let result = null;
     if (job.job_type === 'daily_branded_poster') {
       result = await runDailyBrandedPosterJob(job, client);
+    } else if (job.job_type === 'daily_owner_report') {
+      result = await sendDailyOwnerReport({
+        toPhone: job.payload?.toPhone || client?.owner_contacts?.officeWhatsApp || '',
+        hours: Number(job.payload?.hours) || 24,
+      });
     } else if (job.job_type === 'lead_followup') {
       result = await runLeadFollowupJob(job);
     } else if (job.job_type === 'webhook_task' && job.webhook_url) {

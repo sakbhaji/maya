@@ -18,6 +18,7 @@ import {
 import dashboardRoutes from './routes/dashboard.js';
 import bookingsRoutes from './routes/bookings.js';
 import leadsRoutes from './routes/leads.js';
+import quotesRoutes from './routes/quotes.js';
 import chatRoutes from './routes/chat.js';
 import voiceRoutes from './routes/voice.js';
 import appsRoutes from './routes/apps.js';
@@ -73,6 +74,7 @@ app.use(requireApiAuth);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/bookings', bookingsRoutes);
 app.use('/api/leads', leadsRoutes);
+app.use('/api/quotes', quotesRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/voice', voiceRoutes);
 app.use('/api/apps', appsRoutes);

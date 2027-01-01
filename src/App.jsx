@@ -6,6 +6,7 @@ import { InboxView } from './components/InboxView';
 import { OverviewView } from './components/OverviewView';
 import { BookingsView } from './components/BookingsView';
 import { LeadsView } from './components/LeadsView';
+import { QuotesView } from './components/QuotesView';
 import { FollowUpsView } from './components/FollowUpsView';
 import { TechnicalView } from './components/TechnicalView';
 import { SainikCallerView } from './components/SainikCallerView';
@@ -179,6 +180,9 @@ export default function App() {
             )}
             {activeTab === 'leads' && (
               <LeadsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
+            )}
+            {activeTab === 'quotes' && (
+              <QuotesView onDataMutated={fetchAll} onNavigate={setActiveTab} />
             )}
             {activeTab === 'followups' && <FollowUpsView onAskAI={handleAskAI} />}
             {activeTab === 'bookings' && (
