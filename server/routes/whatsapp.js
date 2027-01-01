@@ -11,6 +11,12 @@ import {
   recordMessageDeliveryStatus,
 } from '../services/replyCoordinator.js';
 import { cancelPendingLeadFollowups } from '../services/agentScheduler.js';
+import {
+  buildWhatsAppFlowMessage,
+  getWhatsAppFlowOverview,
+  processWhatsAppFlowTurn,
+  setWhatsAppFlowEnabled,
+} from '../services/whatsappFlowEngine.js';
 
 const router = express.Router();
 
@@ -57,6 +63,36 @@ export async function sendWhatsAppText(toPhone, text) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data?.error?.message || `WhatsApp Cloud API error (${res.status})`);
+  }
+  return data;
+}
+
+export async function sendWhatsAppInteractive(toPhone, interactive) {
+  if (!isWhatsAppConfigured) {
+    throw new Error('WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID are required in .env.');
+  }
+
+  const version = config.metaGraphApiVersion || 'v27.0';
+  const cleanPhone = String(toPhone).replace(/[^\d]/g, '');
+  const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${config.whatsappToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      to: cleanPhone,
+      type: 'interactive',
+      interactive,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `WhatsApp Interactive API error (${res.status})`);
   }
   return data;
 }
@@ -336,7 +372,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
       }
 
       for (const msg of messages) {
-        if (!msg || !['text', 'audio', 'image', 'document'].includes(msg.type)) continue;
+        if (!msg || !['text', 'audio', 'image', 'document', 'interactive'].includes(msg.type)) continue;
         const msgId = String(msg.id || '').trim();
         const fromPhone = String(msg.from || '').replace(/[^\d]/g, '');
         if (!fromPhone) continue;
@@ -377,8 +413,15 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
           void sendWhatsAppTypingIndicator(msgId);
         }
 
+        let interactiveReplyId = '';
+        let interactiveTitle = '';
         let textBody = msg.type === 'text' ? String(msg.text?.body || '').trim() : '';
-        if (msg.type === 'audio' && msg.audio?.id) {
+        if (msg.type === 'interactive') {
+          const ir = msg.interactive?.list_reply || msg.interactive?.button_reply || null;
+          interactiveReplyId = String(ir?.id || '').trim();
+          interactiveTitle = String(ir?.title || '').trim();
+          textBody = interactiveTitle || interactiveReplyId;
+        } else if (msg.type === 'audio' && msg.audio?.id) {
           const transcript = await transcribeWhatsAppAudio(msg.audio.id);
           textBody = transcript ? `[Voice Note] ${transcript}` : '';
         } else if (msg.type === 'image' && msg.image?.id) {
@@ -589,6 +632,84 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
         if (!replySlot.allowed) {
           results.push({ msgId, to: fromPhone, status: 'skipped', reason: replySlot.reason, lockedBy: replySlot.lockedBy });
           continue;
+        }
+
+        // 4b. Guruji Travel Autonomous Interactive Flow (Menu -> Buttons/Lists -> Collect Input -> Handoff)
+        if (isWhatsAppConfigured || typeof deps.sendFn === 'function') {
+          const flowTurn = processWhatsAppFlowTurn({
+            phoneDigits: fromPhone,
+            textBody,
+            interactiveReplyId,
+            interactiveTitle,
+            isFirstInbound: history.length === 0,
+          });
+          if (flowTurn.handled && flowTurn.outbound) {
+            const out = flowTurn.outbound;
+            let sent;
+            if (typeof deps.sendFn === 'function') {
+              sent = await deps.sendFn(fromPhone, out.kind === 'interactive' ? out.interactive : out.text, out);
+            } else if (out.kind === 'interactive') {
+              sent = await sendWhatsAppInteractive(fromPhone, out.interactive);
+            } else {
+              sent = await sendWhatsAppText(fromPhone, out.text);
+            }
+
+            if (supabase) {
+              try {
+                await supabase.from('whatsapp_messages').insert({
+                  wa_message_id: sent?.messages?.[0]?.id || null,
+                  phone_number: `+${fromPhone}`,
+                  client_name: clientName,
+                  lead_id: leadId,
+                  direction: 'Outbound',
+                  message_text: out.logText || out.text || '[Interactive Flow]',
+                  replied_by_maya: true,
+                  delivery_status: 'Sent',
+                });
+              } catch {
+                // non-blocking
+              }
+
+              if (leadId && (flowTurn.leadUpdate || flowTurn.summaryNote)) {
+                try {
+                  const leadPatch = { ...(flowTurn.leadUpdate || {}) };
+                  if (flowTurn.summaryNote) {
+                    const { data: currLead } = await supabase
+                      .from('leads')
+                      .select('notes')
+                      .eq('id', leadId)
+                      .maybeSingle();
+                    leadPatch.notes = [currLead?.notes, flowTurn.summaryNote].filter(Boolean).join('\n\n').slice(-2000);
+                  }
+                  if (Object.keys(leadPatch).length > 0) {
+                    await supabase.from('leads').update(leadPatch).eq('id', leadId);
+                  }
+                } catch {
+                  // non-blocking
+                }
+              }
+            }
+
+            if (flowTurn.completed && flowTurn.summaryNote && isWhatsAppConfigured && typeof deps.sendFn !== 'function') {
+              try {
+                const ownerPhone = await getActiveOwnerAlertNumber().catch(() => config.officeAlertWhatsAppNumber || '+15873062221');
+                const alertText = `Namaste Pankaj Ji! New WhatsApp Flow Enquiry:\nClient: ${clientName} (+${fromPhone})\n${flowTurn.summaryNote}`;
+                await sendWhatsAppText(ownerPhone, alertText);
+              } catch {
+                // non-blocking if office window is closed
+              }
+            }
+
+            results.push({
+              msgId,
+              to: fromPhone,
+              status: 'replied',
+              flowNode: flowTurn.nodeKey,
+              flowCompleted: Boolean(flowTurn.completed),
+              replyText: out.logText || out.text || '',
+            });
+            continue;
+          }
         }
 
         // 5. Generate warm multi-turn customer-safe travel-advisor reply & send via WhatsApp Cloud API
@@ -893,6 +1014,30 @@ router.post('/templates/send', async (req, res) => {
       });
     }
     return res.json({ ok: true, result: sent });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/whatsapp/flow — Inspect active Guruji Travel Interactive Flow & sessions
+router.get('/flow', (_req, res) => {
+  return res.json({ ok: true, ...getWhatsAppFlowOverview() });
+});
+
+// POST /api/whatsapp/flow/toggle — Enable or pause the interactive flow
+router.post('/flow/toggle', (req, res) => {
+  const next = setWhatsAppFlowEnabled(req.body?.enabled !== false);
+  return res.json({ ok: true, enabled: next });
+});
+
+// POST /api/whatsapp/flow/test — Send main_menu interactive list to a test WhatsApp number
+router.post('/flow/test', async (req, res) => {
+  try {
+    const phone = String(req.body?.phone || '').trim();
+    if (!phone) return res.status(400).json({ ok: false, error: 'phone is required.' });
+    const msg = buildWhatsAppFlowMessage('main_menu', {});
+    const sent = await sendWhatsAppInteractive(phone, msg.interactive);
+    return res.json({ ok: true, nodeKey: 'main_menu', result: sent });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
