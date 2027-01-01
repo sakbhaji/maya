@@ -34,7 +34,7 @@ const EMPTY_OPTION = {
   notes: '',
 };
 
-export function QuotesView({ onDataMutated, onNavigate }) {
+export function QuotesView({ onDataMutated, onNavigate, initialLeadId, onConsumeInitialLeadId }) {
   const [quotes, setQuotes] = useState([]);
   const [leads, setLeads] = useState([]);
   const [tableReady, setTableReady] = useState(true);
@@ -115,7 +115,7 @@ export function QuotesView({ onDataMutated, onNavigate }) {
     return { total, drafts, sent, accepted, pipelineCad };
   }, [quotes]);
 
-  const handleSelectLead = (id) => {
+  const handleSelectLead = useCallback((id) => {
     setLeadId(id);
     const l = leads.find((x) => x.id === id);
     if (!l) return;
@@ -131,7 +131,14 @@ export function QuotesView({ onDataMutated, onNavigate }) {
     } else if (route) {
       setDestination(route);
     }
-  };
+  }, [leads]);
+
+  useEffect(() => {
+    if (!initialLeadId || loading) return;
+    handleSelectLead(initialLeadId);
+    setShowBuilder(true);
+    onConsumeInitialLeadId?.();
+  }, [initialLeadId, loading, handleSelectLead, onConsumeInitialLeadId]);
 
   const handleSearchFlights = async () => {
     setSearchingFlights(true);

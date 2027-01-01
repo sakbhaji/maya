@@ -31,7 +31,7 @@ const ROLE_OPTIONS = [
   { id: 'marketing', label: 'Marketing', perms: 'Content Calendar, Posters, WA Templates, Campaigns' },
 ];
 
-export function TeamPipelineView({ onDataMutated, onNavigate }) {
+export function TeamPipelineView({ onDataMutated, onNavigate, onBuildQuote }) {
   const [subTab, setSubTab] = useState('pipeline');
   const [pipeline, setPipeline] = useState({ stages: STAGES, columns: {}, counts: {} });
   const [users, setUsers] = useState([]);
@@ -287,9 +287,9 @@ export function TeamPipelineView({ onDataMutated, onNavigate }) {
                             </select>
                           )}
                         </div>
-                        {onNavigate && stage !== 'Converted' && (
+                        {(onBuildQuote || onNavigate) && stage !== 'Converted' && (
                           <button
-                            onClick={() => onNavigate('quotes')}
+                            onClick={() => (onBuildQuote ? onBuildQuote(l.id) : onNavigate?.('quotes'))}
                             className="w-full text-[10.5px] font-medium text-[var(--accent)] hover:underline text-left pt-0.5 cursor-pointer"
                           >
                             + Build quote →

@@ -419,6 +419,11 @@ export const db = {
       airline_or_provider: payload.airline_or_provider || null,
       lead_source: payload.lead_source || 'WhatsApp',
       amount_cad: Number(payload.amount_cad) || 0,
+      amount_paid_cad:
+        payload.amount_paid_cad !== undefined && payload.amount_paid_cad !== ''
+          ? Math.max(0, Number(payload.amount_paid_cad) || 0)
+          : 0,
+      payment_due_date: payload.payment_due_date ? String(payload.payment_due_date).trim() : null,
       profit_cad: Number(payload.profit_cad) || 0,
       payment_status: payload.payment_status || 'Pending',
       booking_status: payload.booking_status || 'Confirmed',
@@ -453,6 +458,8 @@ export const db = {
       'airline_or_provider',
       'lead_source',
       'amount_cad',
+      'amount_paid_cad',
+      'payment_due_date',
       'profit_cad',
       'payment_status',
       'booking_status',
@@ -461,8 +468,13 @@ export const db = {
     const patch = {};
     for (const key of allowed) {
       if (updates[key] !== undefined) {
-        patch[key] =
-          key === 'amount_cad' || key === 'profit_cad' ? Number(updates[key]) : updates[key];
+        if (key === 'amount_cad' || key === 'profit_cad' || key === 'amount_paid_cad') {
+          patch[key] = Math.max(0, Number(updates[key]) || 0);
+        } else if (key === 'payment_due_date') {
+          patch[key] = updates[key] ? String(updates[key]).trim() : null;
+        } else {
+          patch[key] = updates[key];
+        }
       }
     }
 

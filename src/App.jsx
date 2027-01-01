@@ -41,6 +41,7 @@ export default function App() {
   const [loadingDash, setLoadingDash] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [pendingAIPrompt, setPendingAIPrompt] = useState('');
+  const [pendingQuoteLeadId, setPendingQuoteLeadId] = useState('');
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -143,6 +144,11 @@ export default function App() {
     setActiveTab('chat');
   };
 
+  const handleBuildQuoteForLead = (leadId) => {
+    setPendingQuoteLeadId(leadId || '');
+    setActiveTab('quotes');
+  };
+
   const toggleTheme = () => setTheme((t) => (t === 'light' ? 'dark' : 'light'));
 
   return (
@@ -184,10 +190,19 @@ export default function App() {
               <LeadsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
             {activeTab === 'team-pipeline' && (
-              <TeamPipelineView onDataMutated={fetchAll} onNavigate={setActiveTab} />
+              <TeamPipelineView
+                onDataMutated={fetchAll}
+                onNavigate={setActiveTab}
+                onBuildQuote={handleBuildQuoteForLead}
+              />
             )}
             {activeTab === 'quotes' && (
-              <QuotesView onDataMutated={fetchAll} onNavigate={setActiveTab} />
+              <QuotesView
+                onDataMutated={fetchAll}
+                onNavigate={setActiveTab}
+                initialLeadId={pendingQuoteLeadId}
+                onConsumeInitialLeadId={() => setPendingQuoteLeadId('')}
+              />
             )}
             {activeTab === 'followups' && <FollowUpsView onAskAI={handleAskAI} />}
             {activeTab === 'bookings' && (

@@ -352,6 +352,104 @@ router.get('/webhook', (req, res) => {
   return res.sendStatus(403);
 });
 
+const QUOTE_SERVICE_MAP = {
+  flight: 'Flight',
+  tour: 'Holiday Package',
+  package: 'Holiday Package',
+  visa: 'Visa',
+  hotel: 'Hotel',
+};
+
+export function parseIsoTravelDate(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parsed = Date.parse(s);
+  if (!Number.isFinite(parsed)) return null;
+  // Require an explicit 4-digit year so vague strings like "16th feb" don't guess the wrong year
+  if (!/\b20\d{2}\b/.test(s)) return null;
+  // Use local calendar components to avoid UTC offset shifting dates back one day
+  const d = new Date(parsed);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export function parsePassengerCount(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 1;
+  const m = s.match(/\b(\d{1,2})\b/);
+  const n = m ? Number(m[1]) : 1;
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(50, Math.round(n));
+}
+
+export function buildAutoDraftQuotePayload({
+  leadId = null,
+  clientName = 'WhatsApp Client',
+  phone = '',
+  serviceLabel = '',
+  alertRoute = '',
+  alertMonth = '',
+  alertTravellers = '',
+  vars = {},
+  summaryNote = '',
+}) {
+  const lower = String(serviceLabel || '').toLowerCase();
+  if (/existing/.test(lower)) return null;
+
+  let serviceType = 'Flight';
+  if (/visa/.test(lower)) serviceType = QUOTE_SERVICE_MAP.visa;
+  else if (/tour|package/.test(lower)) serviceType = QUOTE_SERVICE_MAP.tour;
+  else if (/hotel/.test(lower)) serviceType = QUOTE_SERVICE_MAP.hotel;
+  else if (/flight/.test(lower)) serviceType = QUOTE_SERVICE_MAP.flight;
+  else return null;
+
+  let originCity = null;
+  let destination = String(alertRoute || vars.destination || vars.route || serviceLabel || 'TBD').trim();
+  const routeParts = destination.split(/\s*(?:→|->|\bto\b)\s*/i).map((p) => p.trim()).filter(Boolean);
+  if (routeParts.length >= 2) {
+    originCity = routeParts[0];
+    destination = routeParts.slice(1).join(' → ');
+  } else if (vars.applying_from && vars.visiting_country) {
+    originCity = String(vars.applying_from).trim();
+    destination = String(vars.visiting_country).trim();
+  }
+  if (!destination) destination = serviceType;
+
+  const rawDate = vars.dates || (alertMonth && !/^n\/a/i.test(alertMonth) ? alertMonth : '');
+  const travelDate = parseIsoTravelDate(rawDate);
+  const passengers = serviceType === 'Visa' ? 1 : parsePassengerCount(vars.people || alertTravellers);
+
+  const noteLines = [
+    'Auto-created from completed WhatsApp enquiry flow.',
+    rawDate ? `Requested dates: ${rawDate}` : null,
+    vars.people ? `Travellers: ${vars.people}` : null,
+    vars.selection ? `Selection: ${vars.selection}` : null,
+    summaryNote ? `Summary:\n${summaryNote.slice(0, 800)}` : null,
+  ].filter(Boolean);
+
+  return {
+    quote_ref: `QT-${new Date().getFullYear()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+    lead_id: leadId || null,
+    client_name: String(clientName || 'WhatsApp Client').trim(),
+    phone: phone ? (String(phone).startsWith('+') ? String(phone) : `+${String(phone).replace(/\D/g, '')}`) : null,
+    service_type: serviceType,
+    origin_city: originCity,
+    destination,
+    travel_date: travelDate,
+    return_date: null,
+    passengers,
+    currency: 'CAD',
+    options_json: [],
+    valid_until: new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString(),
+    status: 'Draft',
+    notes: noteLines.join('\n'),
+    created_by: 'WhatsApp Flow',
+  };
+}
+
 export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
   const entries = Array.isArray(payload?.entry) ? payload.entry : [];
   const results = [];
@@ -719,36 +817,91 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             }
 
             let ownerAlert = null;
+            let autoDraftQuote = null;
             if (flowTurn.completed && flowTurn.summaryNote) {
-              if (isWhatsAppConfigured || typeof deps.alertFn === 'function') {
-                const v = flowTurn.vars || {};
-                const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry')
-                  .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '')
-                  .trim();
-                const isFlight = /flight/i.test(serviceLabel);
-                const isVisa = /visa/i.test(serviceLabel);
-                const isExisting = /existing/i.test(serviceLabel);
-                const isTour = /tour|package/i.test(serviceLabel);
+              const v = flowTurn.vars || {};
+              const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry')
+                .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '')
+                .trim();
+              const isFlight = /flight/i.test(serviceLabel);
+              const isVisa = /visa/i.test(serviceLabel);
+              const isExisting = /existing/i.test(serviceLabel);
+              const isTour = /tour|package/i.test(serviceLabel);
 
-                const alertRoute = isFlight
-                  ? (v.route || flowTurn.leadUpdate?.route_or_destination || serviceLabel)
-                  : isTour
-                  ? (v.destination || flowTurn.leadUpdate?.route_or_destination || serviceLabel)
-                  : isVisa
-                  ? (v.applying_from && v.visiting_country ? `${v.applying_from} → ${v.visiting_country}` : serviceLabel)
-                  : isExisting
-                  ? `Existing Booking — ${v.selection || 'Support'}`
-                  : (flowTurn.leadUpdate?.route_or_destination || serviceLabel);
-                const alertMonth = isVisa
-                  ? 'N/A (Visa Enquiry)'
-                  : isExisting
-                  ? 'N/A'
-                  : (v.dates || 'Flexible / TBD');
-                const alertTravellers = isVisa
-                  ? (v.selection || 'Visa Enquiry')
-                  : isExisting
-                  ? 'N/A'
-                  : (v.people || 'TBD');
+              const alertRoute = isFlight
+                ? (v.route || flowTurn.leadUpdate?.route_or_destination || serviceLabel)
+                : isTour
+                ? (v.destination || flowTurn.leadUpdate?.route_or_destination || serviceLabel)
+                : isVisa
+                ? (v.applying_from && v.visiting_country ? `${v.applying_from} → ${v.visiting_country}` : serviceLabel)
+                : isExisting
+                ? `Existing Booking — ${v.selection || 'Support'}`
+                : (flowTurn.leadUpdate?.route_or_destination || serviceLabel);
+              const alertMonth = isVisa
+                ? 'N/A (Visa Enquiry)'
+                : isExisting
+                ? 'N/A'
+                : (v.dates || 'Flexible / TBD');
+              const alertTravellers = isVisa
+                ? (v.selection || 'Visa Enquiry')
+                : isExisting
+                ? 'N/A'
+                : (v.people || 'TBD');
+
+              // Auto-create a pre-filled Draft Quote for Flight / Tour / Visa enquiries (non-blocking)
+              const draftPayload = buildAutoDraftQuotePayload({
+                leadId,
+                clientName,
+                phone: `+${fromPhone}`,
+                serviceLabel,
+                alertRoute,
+                alertMonth,
+                alertTravellers,
+                vars: v,
+                summaryNote: flowTurn.summaryNote,
+              });
+              if (draftPayload) {
+                try {
+                  if (typeof deps.quoteInsertFn === 'function') {
+                    autoDraftQuote = await deps.quoteInsertFn(draftPayload);
+                  } else if (supabase) {
+                    let isRecentDup = false;
+                    if (leadId) {
+                      const sinceIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+                      const { data: recent } = await supabase
+                        .from('quotes')
+                        .select('id, quote_ref')
+                        .eq('lead_id', leadId)
+                        .eq('created_by', 'WhatsApp Flow')
+                        .eq('status', 'Draft')
+                        .gte('created_at', sinceIso)
+                        .limit(1);
+                      if (recent && recent.length > 0) {
+                        isRecentDup = true;
+                        autoDraftQuote = { created: false, reason: 'recent_duplicate', quote_ref: recent[0].quote_ref };
+                      }
+                    }
+                    if (!isRecentDup) {
+                      const { data: inserted, error: qErr } = await supabase
+                        .from('quotes')
+                        .insert(draftPayload)
+                        .select('id, quote_ref')
+                        .single();
+                      if (qErr) {
+                        console.warn('[WhatsApp Auto-Draft Quote Skipped]', qErr.message);
+                        autoDraftQuote = { created: false, error: qErr.message };
+                      } else {
+                        autoDraftQuote = { created: true, id: inserted?.id, quote_ref: inserted?.quote_ref };
+                      }
+                    }
+                  }
+                } catch (quoteErr) {
+                  console.warn('[WhatsApp Auto-Draft Quote Error]', quoteErr.message);
+                  autoDraftQuote = { created: false, error: quoteErr.message };
+                }
+              }
+
+              if (isWhatsAppConfigured || typeof deps.alertFn === 'function') {
                 const compactNotes = isExisting && v.booking_details
                   ? `Booking details: ${v.booking_details}`
                   : Object.entries(v)
@@ -801,6 +954,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
               flowCompleted: Boolean(flowTurn.completed),
               replyText: out.logText || out.text || '',
               ...(ownerAlert ? { ownerAlert } : {}),
+              ...(autoDraftQuote ? { autoDraftQuote } : {}),
             });
             continue;
           }

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Search, Trash2, X, Sparkles } from 'lucide-react';
+import { Pencil, Plus, Search, Trash2, X, Sparkles } from 'lucide-react';
 import { api } from '../api';
 
 const SERVICES = ['All', 'Flight', 'Holiday Package', 'Visa', 'Hotel'];
@@ -18,11 +18,20 @@ const EMPTY_FORM = {
   airline_or_provider: '',
   lead_source: 'WhatsApp',
   amount_cad: '',
+  amount_paid_cad: '',
+  payment_due_date: '',
   profit_cad: '',
   payment_status: 'Pending',
   booking_status: 'Confirmed',
   notes: '',
 };
+
+function getBalanceDue(b) {
+  const total = Math.max(0, Number(b?.amount_cad || 0));
+  const paid = Math.max(0, Number(b?.amount_paid_cad || 0));
+  if (b?.payment_status === 'Paid' || b?.payment_status === 'Refunded') return 0;
+  return Number(Math.max(0, total - paid).toFixed(2));
+}
 
 export function BookingsView({ onDataMutated, onAskAI }) {
   const [rows, setRows] = useState([]);
@@ -33,6 +42,8 @@ export function BookingsView({ onDataMutated, onAskAI }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [attribution, setAttribution] = useState(null);
+  const [editingPayment, setEditingPayment] = useState(null);
+  const [savingPayment, setSavingPayment] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -64,7 +75,19 @@ export function BookingsView({ onDataMutated, onAskAI }) {
     e.preventDefault();
     setSaving(true);
     try {
-      await api.createBooking(form);
+      const total = Number(form.amount_cad) || 0;
+      const paid =
+        form.amount_paid_cad !== ''
+          ? Math.max(0, Number(form.amount_paid_cad) || 0)
+          : form.payment_status === 'Paid'
+            ? total
+            : 0;
+      await api.createBooking({
+        ...form,
+        amount_cad: total,
+        amount_paid_cad: paid,
+        payment_due_date: form.payment_due_date || null,
+      });
       setShowModal(false);
       setForm(EMPTY_FORM);
       await load();
@@ -73,6 +96,41 @@ export function BookingsView({ onDataMutated, onAskAI }) {
       window.alert(err.message || 'Could not create booking.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const openPaymentEditor = (b) => {
+    setEditingPayment({
+      id: b.id,
+      booking_ref: b.booking_ref,
+      client_name: b.client_name,
+      amount_cad: Number(b.amount_cad || 0),
+      amount_paid_cad: b.amount_paid_cad !== null && b.amount_paid_cad !== undefined ? String(b.amount_paid_cad) : '0',
+      payment_due_date: b.payment_due_date || '',
+      payment_status: b.payment_status || 'Pending',
+    });
+  };
+
+  const handleSavePayment = async (e) => {
+    e.preventDefault();
+    if (!editingPayment) return;
+    setSavingPayment(true);
+    try {
+      const total = Number(editingPayment.amount_cad || 0);
+      const rawPaid = Number(editingPayment.amount_paid_cad || 0);
+      const paid = editingPayment.payment_status === 'Paid' && rawPaid === 0 && total > 0 ? total : Math.max(0, rawPaid);
+      await api.updateBooking(editingPayment.id, {
+        amount_paid_cad: paid,
+        payment_due_date: editingPayment.payment_due_date || null,
+        payment_status: editingPayment.payment_status,
+      });
+      setEditingPayment(null);
+      await load();
+      onDataMutated?.();
+    } catch (err) {
+      window.alert(err.message || 'Could not update payment details.');
+    } finally {
+      setSavingPayment(false);
     }
   };
 
@@ -249,7 +307,52 @@ export function BookingsView({ onDataMutated, onAskAI }) {
                       +${Number(b.profit_cad || 0).toLocaleString()} profit
                     </div>
                   </td>
-                  <td className="py-3.5 pr-3 text-zinc-300">{b.payment_status}</td>
+                  <td className="py-3.5 pr-3">
+                    {(() => {
+                      const bal = getBalanceDue(b);
+                      const paid = Math.max(0, Number(b.amount_paid_cad || 0));
+                      const overdue =
+                        bal > 0 && b.payment_due_date && b.payment_due_date < new Date().toISOString().slice(0, 10);
+                      return (
+                        <div className="space-y-0.5 tabular-nums">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={
+                                b.payment_status === 'Paid'
+                                  ? 'text-emerald-400 font-medium'
+                                  : overdue
+                                    ? 'text-rose-400 font-medium'
+                                    : 'text-amber-300 font-medium'
+                              }
+                            >
+                              {b.payment_status}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openPaymentEditor(b)}
+                              className="p-0.5 text-zinc-500 hover:text-emerald-300 transition cursor-pointer"
+                              title="Edit paid amount & due date"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </div>
+                          {b.payment_status !== 'Paid' && b.payment_status !== 'Refunded' && (
+                            <div className="text-[10.5px] text-zinc-400">
+                              Paid ${paid.toLocaleString()} ·{' '}
+                              <span className={bal > 0 ? (overdue ? 'text-rose-400' : 'text-amber-300') : 'text-zinc-400'}>
+                                Bal ${bal.toLocaleString()}
+                              </span>
+                            </div>
+                          )}
+                          {b.payment_due_date && b.payment_status !== 'Paid' && (
+                            <div className={`text-[10px] ${overdue ? 'text-rose-400 font-medium' : 'text-zinc-500'}`}>
+                              Due {b.payment_due_date}{overdue ? ' (overdue)' : ''}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </td>
                   <td className="py-3.5 pr-3">
                     <select
                       value={b.booking_status}
@@ -367,14 +470,43 @@ export function BookingsView({ onDataMutated, onAskAI }) {
               />
               <input
                 type="number"
+                step="0.01"
                 placeholder="Profit (CAD)"
                 value={form.profit_cad}
                 onChange={(e) => setForm({ ...form, profit_cad: e.target.value })}
                 className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
               />
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="Amount Paid (CAD)"
+                value={form.amount_paid_cad}
+                onChange={(e) => setForm({ ...form, amount_paid_cad: e.target.value })}
+                className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+              />
+              <label className="flex flex-col gap-1 text-[10.5px] text-zinc-400">
+                <span>Payment Due Date (for T-48h reminder)</span>
+                <input
+                  type="date"
+                  value={form.payment_due_date}
+                  onChange={(e) => setForm({ ...form, payment_due_date: e.target.value })}
+                  className="px-3.5 py-2 rounded-xl bg-[#09100C] border border-white/[0.1] text-xs text-white"
+                />
+              </label>
               <select
                 value={form.payment_status}
-                onChange={(e) => setForm({ ...form, payment_status: e.target.value })}
+                onChange={(e) => {
+                  const nextStatus = e.target.value;
+                  setForm((prev) => ({
+                    ...prev,
+                    payment_status: nextStatus,
+                    amount_paid_cad:
+                      nextStatus === 'Paid' && !prev.amount_paid_cad && prev.amount_cad
+                        ? prev.amount_cad
+                        : prev.amount_paid_cad,
+                  }));
+                }}
                 className="px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
               >
                 {PAYMENT_STATUSES.map((s) => (
@@ -404,6 +536,24 @@ export function BookingsView({ onDataMutated, onAskAI }) {
               className="w-full px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-xs text-white"
             />
 
+            {form.amount_cad !== '' && (
+              <div className="text-[11px] text-zinc-400 tabular-nums">
+                Total: <strong className="text-white">${Number(form.amount_cad || 0).toFixed(2)}</strong> · Paid:{' '}
+                <strong className="text-emerald-300">
+                  ${Number(form.amount_paid_cad || (form.payment_status === 'Paid' ? form.amount_cad : 0)).toFixed(2)}
+                </strong>{' '}
+                · Balance Due:{' '}
+                <strong className="text-amber-300">
+                  $
+                  {getBalanceDue({
+                    amount_cad: form.amount_cad,
+                    amount_paid_cad: form.amount_paid_cad,
+                    payment_status: form.payment_status,
+                  }).toFixed(2)}
+                </strong>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -418,6 +568,112 @@ export function BookingsView({ onDataMutated, onAskAI }) {
                 className="px-5 py-2 rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 text-zinc-950 font-semibold text-xs cursor-pointer"
               >
                 {saving ? 'Saving...' : 'Save to Supabase'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Payment Installment Modal */}
+      {editingPayment && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSavePayment}
+            className="glass-panel rounded-[24px] w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display font-bold text-base text-white">Update Payment</h2>
+                <p className="text-[11px] text-zinc-400">
+                  {editingPayment.booking_ref} · {editingPayment.client_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPayment(null)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex justify-between rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 tabular-nums">
+                <span className="text-zinc-400">Total Amount</span>
+                <span className="font-semibold text-white">${editingPayment.amount_cad.toFixed(2)} CAD</span>
+              </div>
+
+              <label className="block space-y-1 text-zinc-400">
+                <span>Payment Status</span>
+                <select
+                  value={editingPayment.payment_status}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value;
+                    setEditingPayment((prev) => ({
+                      ...prev,
+                      payment_status: nextStatus,
+                      amount_paid_cad:
+                        nextStatus === 'Paid' ? String(prev.amount_cad) : prev.amount_paid_cad,
+                    }));
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+                >
+                  {PAYMENT_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1 text-zinc-400">
+                <span>Amount Paid (CAD)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={editingPayment.amount_paid_cad}
+                  onChange={(e) =>
+                    setEditingPayment((prev) => ({ ...prev, amount_paid_cad: e.target.value }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+                />
+              </label>
+
+              <label className="block space-y-1 text-zinc-400">
+                <span>Payment Due Date (used by automated T-48h reminder)</span>
+                <input
+                  type="date"
+                  value={editingPayment.payment_due_date}
+                  onChange={(e) =>
+                    setEditingPayment((prev) => ({ ...prev, payment_due_date: e.target.value }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#09100C] border border-white/[0.1] text-white"
+                />
+              </label>
+
+              <div className="flex justify-between px-1 text-[11px] tabular-nums">
+                <span className="text-zinc-400">Balance Due</span>
+                <span className="font-semibold text-amber-300">
+                  ${getBalanceDue(editingPayment).toFixed(2)} CAD
+                </span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingPayment(null)}
+                className="px-4 py-2 rounded-full bg-white/[0.05] text-xs text-zinc-300 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingPayment}
+                className="px-5 py-2 rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 text-zinc-950 font-semibold text-xs cursor-pointer"
+              >
+                {savingPayment ? 'Saving...' : 'Save Payment'}
               </button>
             </div>
           </form>
