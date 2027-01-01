@@ -130,6 +130,7 @@ export function isPublicApiPath(req) {
   if (req.method === 'GET' && /^\/api\/quotes\/[^/]+\/public$/i.test(p)) return true;
   if (req.method === 'GET' && /^\/api\/quotes\/[^/]+\/pdf$/i.test(p)) return true;
   if (req.method === 'POST' && /^\/api\/quotes\/[^/]+\/public-accept$/i.test(p)) return true;
+  if (req.method === 'GET' && /^\/api\/visas\/[^/]+\/public$/i.test(p)) return true;
   // 7. Token-signed private asset fetch (enforces ?token= inside route)
   if (req.method === 'GET' && p.startsWith('/api/jarvis/assets/')) return true;
   // 8. Durable scheduler cron tick (enforces CRON_SECRET inside route)

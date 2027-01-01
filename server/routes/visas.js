@@ -5,6 +5,11 @@ import { supabase } from '../supabaseClient.js';
 import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp.js';
 import { createWhatsAppTemplate, listWhatsAppTemplates } from '../services/whatsappMetaService.js';
 import { runAutomatedCustomerReminders } from '../services/reminderRunner.js';
+import {
+  buildVisaTrackerUrl,
+  renderVisaTrackerHtml,
+  verifyVisaAccessToken,
+} from '../services/visaTrackerService.js';
 
 const router = express.Router();
 
@@ -458,6 +463,51 @@ router.patch('/:id', async (req, res) => {
     return res.json({ ok: true, visa: next });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+function getReqOrigin(req) {
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+  const host = req.get('x-forwarded-host') || req.get('host');
+  return host ? `${proto}://${host}` : '';
+}
+
+async function getVisaById(id) {
+  if (supabase) {
+    const { data, error } = await supabase.from('visa_applications').select('*').eq('id', id).maybeSingle();
+    if (!error && data) return data;
+    if (error && !isMissingTable(error)) throw new Error(error.message);
+  }
+  return memoryVisas.get(id) || null;
+}
+
+// GET /api/visas/:id/share-link — Authenticated helper returning signed client status tracker URL
+router.get('/:id/share-link', async (req, res) => {
+  try {
+    const visa = await getVisaById(req.params.id);
+    if (!visa) return res.status(404).json({ ok: false, error: 'Visa application not found.' });
+    const urls = buildVisaTrackerUrl(visa, getReqOrigin(req));
+    return res.json({ ok: true, visa_ref: visa.visa_ref, ...urls });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// GET /api/visas/:id/public?sig=... — Public branded client visa status & checklist tracker (HMAC-signed)
+router.get('/:id/public', async (req, res) => {
+  try {
+    const sig = String(req.query.sig || '');
+    if (!verifyVisaAccessToken(req.params.id, sig)) {
+      return res.status(403).send('Invalid or expired visa tracker link.');
+    }
+    const visa = await getVisaById(req.params.id);
+    if (!visa) return res.status(404).send('Visa application not found.');
+    const html = renderVisaTrackerHtml(visa);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(html);
+  } catch (err) {
+    return res.status(500).send(err.message || 'Could not load visa tracker.');
   }
 });
 

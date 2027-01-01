@@ -5,6 +5,8 @@ import {
   CalendarDays,
   Check,
   CreditCard,
+  ExternalLink,
+  Link2,
   Plane,
   Plus,
   RefreshCw,
@@ -558,7 +560,46 @@ export function VisasView({ onDataMutated }) {
                           </div>
                         </div>
 
-                        <div className="flex justify-end pt-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-hairline)]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await api.getVisaTrackerLink(v.id);
+                                  if (!res?.trackerUrl) throw new Error('Could not generate tracker link.');
+                                  if (navigator?.clipboard?.writeText) {
+                                    await navigator.clipboard.writeText(res.trackerUrl);
+                                    flash('ok', `Client tracker link copied for ${v.visa_ref}!`);
+                                  } else {
+                                    window.prompt('Copy visa tracker link:', res.trackerUrl);
+                                  }
+                                } catch (err) {
+                                  flash('err', err.message || 'Could not copy tracker link.');
+                                }
+                              }}
+                              className="mac-btn-secondary px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Link2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                              Copy Tracker Link
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const res = await api.getVisaTrackerLink(v.id);
+                                  if (!res?.trackerUrl) throw new Error('Could not generate tracker link.');
+                                  window.open(res.trackerUrl, '_blank', 'noopener,noreferrer');
+                                } catch (err) {
+                                  flash('err', err.message || 'Could not open tracker link.');
+                                }
+                              }}
+                              className="mac-btn-secondary px-3 py-1.5 rounded-lg text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              Client View
+                            </button>
+                          </div>
                           <button
                             onClick={() => handleDelete(v)}
                             className="text-[12px] text-rose-500 hover:text-rose-600 flex items-center gap-1 cursor-pointer"

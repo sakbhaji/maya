@@ -93,6 +93,7 @@ export const api = {
   createVisa: (body) => request('/api/visas', { method: 'POST', body: JSON.stringify(body) }),
   updateVisa: (id, body) => request(`/api/visas/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteVisa: (id) => request(`/api/visas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getVisaTrackerLink: (id) => request(`/api/visas/${encodeURIComponent(id)}/share-link`),
   getRemindersPreview: (days = 7) => request(`/api/visas/reminders/preview?days=${days}`),
   sendReminderWhatsApp: (body) =>
     request('/api/visas/reminders/send', { method: 'POST', body: JSON.stringify(body) }),
