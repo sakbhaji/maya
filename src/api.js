@@ -81,6 +81,7 @@ export const api = {
     return request(`/api/bookings${qs ? `?${qs}` : ''}`);
   },
   getBookingsAttribution: () => request('/api/bookings/attribution'),
+  getGrowthInsights: () => request('/api/bookings/growth-insights'),
   createBooking: (body) => request('/api/bookings', { method: 'POST', body: JSON.stringify(body) }),
   updateBooking: (id, body) => request(`/api/bookings/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteBooking: (id) => request(`/api/bookings/${id}`, { method: 'DELETE' }),

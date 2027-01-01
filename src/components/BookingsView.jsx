@@ -44,19 +44,22 @@ export function BookingsView({ onDataMutated, onAskAI }) {
   const [attribution, setAttribution] = useState(null);
   const [editingPayment, setEditingPayment] = useState(null);
   const [savingPayment, setSavingPayment] = useState(false);
+  const [insights, setInsights] = useState(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [data, attr] = await Promise.all([
+      const [data, attr, growth] = await Promise.all([
         api.getBookings({
           service_type: serviceFilter,
           ...(search.trim() ? { search: search.trim() } : {}),
         }),
         api.getBookingsAttribution().catch(() => null),
+        api.getGrowthInsights().catch(() => null),
       ]);
       setRows(data);
       if (attr?.ok) setAttribution(attr);
+      if (growth?.ok) setInsights(growth);
     } finally {
       setLoading(false);
     }
@@ -223,6 +226,55 @@ export function BookingsView({ onDataMutated, onAskAI }) {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Prioritized Growth & Ad-Waste Action Feed (matches MCP get_growth_insights) */}
+      {insights?.actions?.length > 0 && (
+        <div className="rounded-2xl border border-amber-400/20 bg-amber-500/[0.04] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-white">Growth & Ad-Waste Action Feed</div>
+              <div className="text-[11px] text-zinc-400">
+                {insights.summary?.staleHotLeadsCount || 0} stale hot leads · {insights.summary?.unansweredQuotesCount || 0} unanswered quotes · {insights.summary?.pendingPaymentsCount || 0} pending balances · {insights.summary?.wastedAdCampaignsCount || 0} ad-waste alerts
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+            {insights.actions.slice(0, 6).map((a, idx) => (
+              <div
+                key={`${a.category}-${a.targetId || idx}`}
+                className="rounded-xl bg-black/30 border border-white/[0.07] p-3 flex flex-col justify-between gap-2"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded ${
+                        a.priority === 'HIGH'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : a.priority === 'MEDIUM'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
+                      {a.priority}
+                    </span>
+                    <span className="text-xs font-semibold text-white truncate">{a.title}</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400 leading-snug">{a.detail}</div>
+                </div>
+                {onAskAI && a.aiPrompt && (
+                  <button
+                    type="button"
+                    onClick={() => onAskAI(a.aiPrompt)}
+                    className="self-start inline-flex items-center gap-1 text-[11px] font-medium text-lime-300 hover:underline cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3" /> Ask MAYA
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

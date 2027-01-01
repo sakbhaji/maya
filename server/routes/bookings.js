@@ -1,8 +1,19 @@
 import express from 'express';
 import { db, supabase } from '../supabaseClient.js';
 import { getCommandCentreData } from '../services/commandCentre.js';
+import { getGrowthInsights } from '../services/growthInsightsService.js';
 
 const router = express.Router();
+
+// GET /api/bookings/growth-insights — Prioritized revenue, follow-up, payment & ad-waste action feed
+router.get('/growth-insights', async (_req, res) => {
+  try {
+    const insights = await getGrowthInsights();
+    return res.json(insights);
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
 
 // GET /api/bookings/attribution — Real Enquiries -> Quoted -> Actual Bookings -> Revenue, Profit, Cost/Booking & ROAS
 router.get('/attribution', async (_req, res) => {

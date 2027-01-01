@@ -38,6 +38,7 @@ import {
   listScheduledPosts,
   updateScheduledPost,
 } from './contentCalendarService.js';
+import { getGrowthInsights } from './growthInsightsService.js';
 
 export const AGENT_TOOL_DEFINITIONS = [
   // ===================== READ TOOLS (scope: read) =====================
@@ -759,6 +760,17 @@ export const AGENT_TOOL_DEFINITIONS = [
       properties: {
         post_id: { type: 'string' },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_growth_insights',
+    scope: 'read',
+    description:
+      'Analyze real Guruji Travel CRM & 30d Meta Ads data to return stale hot leads waiting for quotes, unanswered/expiring quotes, pending/overdue booking balances, wasted ad-spend alerts, scaling candidates, and prioritized revenue actions.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
       additionalProperties: false,
     },
   },
@@ -1980,6 +1992,10 @@ export async function invokeAgentTool({
           actor,
           isExternalAgent: actorRole !== 'owner',
         });
+        break;
+      }
+      case 'get_growth_insights': {
+        result = await getGrowthInsights();
         break;
       }
       default:
