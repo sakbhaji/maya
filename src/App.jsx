@@ -5,6 +5,7 @@ import { AIChatView } from './components/AIChatView';
 import { InboxView } from './components/InboxView';
 import { OverviewView } from './components/OverviewView';
 import { BookingsView } from './components/BookingsView';
+import { VisasView } from './components/VisasView';
 import { LeadsView } from './components/LeadsView';
 import { QuotesView } from './components/QuotesView';
 import { FollowUpsView } from './components/FollowUpsView';
@@ -188,6 +189,7 @@ export default function App() {
             {activeTab === 'bookings' && (
               <BookingsView onDataMutated={fetchAll} onAskAI={handleAskAI} />
             )}
+            {activeTab === 'visas' && <VisasView onDataMutated={fetchAll} />}
             {activeTab === 'content-calendar' && (
               <ContentCalendarView onDataMutated={fetchAll} />
             )}

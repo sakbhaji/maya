@@ -42,12 +42,14 @@ export async function buildDailyOwnerReport({ hours = 24, timeZone = 'America/Ed
     pendingPaymentsCount: 0,
     pendingPaymentsCad: 0,
     overdueFollowUps: 0,
+    activeVisas: 0,
+    upcomingAppointments7d: 0,
     topHotLeads: [],
     quotesTableReady: true,
   };
 
   if (supabase) {
-    const [leadsRes, bookingsRes, fuRes, quotesRes] = await Promise.allSettled([
+    const [leadsRes, bookingsRes, fuRes, quotesRes, visasRes] = await Promise.allSettled([
       supabase
         .from('leads')
         .select('id, client_name, phone, source, service_interest, route_or_destination, travel_month, temperature, status, created_at, updated_at')
@@ -69,6 +71,11 @@ export async function buildDailyOwnerReport({ hours = 24, timeZone = 'America/Ed
         .select('id, status, created_at, sent_at')
         .order('created_at', { ascending: false })
         .limit(300),
+      supabase
+        .from('visa_applications')
+        .select('id, stage, appointment_date')
+        .not('stage', 'in', '("Approved","Passport Stamped","Refused")')
+        .limit(200),
     ]);
 
     if (leadsRes.status === 'fulfilled' && !leadsRes.value.error) {
@@ -116,6 +123,15 @@ export async function buildDailyOwnerReport({ hours = 24, timeZone = 'America/Ed
         metrics.quotesAccepted = qs.filter((q) => q.status === 'Accepted' && q.created_at >= sinceIso).length;
       }
     }
+
+    if (visasRes.status === 'fulfilled' && !visasRes.value.error) {
+      const vs = visasRes.value.data || [];
+      metrics.activeVisas = vs.length;
+      const futureIso = new Date(now.getTime() + 7 * 86400000).toISOString().slice(0, 10);
+      metrics.upcomingAppointments7d = vs.filter(
+        (v) => v.appointment_date && v.appointment_date >= localDate && v.appointment_date <= futureIso
+      ).length;
+    }
   }
 
   const lines = [
@@ -125,6 +141,7 @@ export async function buildDailyOwnerReport({ hours = 24, timeZone = 'America/Ed
     `• Quotes: ${metrics.quotesSent} sent | ${metrics.quotesPending} awaiting action`,
     `• Bookings: ${metrics.newBookings} | Revenue: CAD $${metrics.revenueCad.toFixed(2)} (Profit: $${metrics.profitCad.toFixed(2)})`,
     `• Pending Payments: ${metrics.pendingPaymentsCount} (CAD $${metrics.pendingPaymentsCad.toFixed(2)})`,
+    `• Active Visas: ${metrics.activeVisas} (${metrics.upcomingAppointments7d} appointment${metrics.upcomingAppointments7d === 1 ? '' : 's'} in 7d)`,
     `• Overdue Follow-ups: ${metrics.overdueFollowUps}`,
   ];
 

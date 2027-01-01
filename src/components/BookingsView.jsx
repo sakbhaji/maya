@@ -32,15 +32,20 @@ export function BookingsView({ onDataMutated, onAskAI }) {
   const [showModal, setShowModal] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
+  const [attribution, setAttribution] = useState(null);
 
   const load = async () => {
     setLoading(true);
     try {
-      const data = await api.getBookings({
-        service_type: serviceFilter,
-        ...(search.trim() ? { search: search.trim() } : {}),
-      });
+      const [data, attr] = await Promise.all([
+        api.getBookings({
+          service_type: serviceFilter,
+          ...(search.trim() ? { search: search.trim() } : {}),
+        }),
+        api.getBookingsAttribution().catch(() => null),
+      ]);
       setRows(data);
+      if (attr?.ok) setAttribution(attr);
     } finally {
       setLoading(false);
     }
@@ -119,6 +124,38 @@ export function BookingsView({ onDataMutated, onAskAI }) {
           </button>
         </div>
       </div>
+
+      {/* Source & Ad -> Actual Bookings Attribution */}
+      {attribution && (
+        <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-white">Source & Ad → Actual Bookings Attribution</div>
+              <div className="text-[11px] text-zinc-400">
+                Real conversion from Enquiries → Quoted → Paid Bookings (CAD Revenue & Profit)
+              </div>
+            </div>
+            <div className="text-[11px] text-zinc-300 tabular-nums">
+              {attribution.totals?.leads || 0} enquiries → <strong>{attribution.totals?.bookings || 0} bookings</strong> ({attribution.totals?.conversionPct || 0}%) · Revenue: <strong>${Number(attribution.totals?.revenueCad || 0).toFixed(2)}</strong> · Profit: <strong>${Number(attribution.totals?.profitCad || 0).toFixed(2)}</strong>
+            </div>
+          </div>
+          {attribution.bySource?.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+              {attribution.bySource.map((s) => (
+                <div key={s.key} className="rounded-xl bg-black/25 border border-white/[0.06] p-2.5 text-xs">
+                  <div className="font-semibold text-white truncate">{s.key}</div>
+                  <div className="text-[10.5px] text-zinc-400 mt-0.5 tabular-nums">
+                    {s.leads} leads · {s.bookings} booked ({s.conversionPct}%)
+                  </div>
+                  <div className="text-[11px] font-semibold text-emerald-300 mt-1 tabular-nums">
+                    ${Number(s.revenueCad || 0).toFixed(0)} rev
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Filters & Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">

@@ -77,9 +77,22 @@ export const api = {
     const qs = new URLSearchParams(params).toString();
     return request(`/api/bookings${qs ? `?${qs}` : ''}`);
   },
+  getBookingsAttribution: () => request('/api/bookings/attribution'),
   createBooking: (body) => request('/api/bookings', { method: 'POST', body: JSON.stringify(body) }),
   updateBooking: (id, body) => request(`/api/bookings/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteBooking: (id) => request(`/api/bookings/${id}`, { method: 'DELETE' }),
+
+  // Visas & Automated Customer Reminders
+  getVisas: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/api/visas${qs ? `?${qs}` : ''}`);
+  },
+  createVisa: (body) => request('/api/visas', { method: 'POST', body: JSON.stringify(body) }),
+  updateVisa: (id, body) => request(`/api/visas/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteVisa: (id) => request(`/api/visas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getRemindersPreview: (days = 7) => request(`/api/visas/reminders/preview?days=${days}`),
+  sendReminderWhatsApp: (body) =>
+    request('/api/visas/reminders/send', { method: 'POST', body: JSON.stringify(body) }),
 
   // Quotes & Flight Comparison Pipeline
   searchQuoteFlights: (body) =>
