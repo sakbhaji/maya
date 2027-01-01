@@ -18,8 +18,8 @@ metadata:
 
 ## Core Token-Saving Rule
 - **Zero-Token Fast Path FIRST**: Before calling any LLM, check if the incoming message is:
-  1. A simple greeting (`hi`, `hello`, `namaste`, `sat sri akal`, `ssa`, `good morning`) -> send predefined warm multilingual greeting with WhatsApp `+1 (416) 827-4163`.
-  2. A simple price/rate enquiry (`price`, `fare`, `kitna`, `rate`, `ticket cost`, `kinne da`) -> send predefined multilingual price reply directing them to share travel dates/route on WhatsApp `+1 (416) 827-4163`.
+  1. A simple greeting (`hi`, `hello`, `namaste`, `sat sri akal`, `ssa`, `good morning`) -> send predefined warm multilingual greeting with WhatsApp `+1 587-306-2221`.
+  2. A simple price/rate enquiry (`price`, `fare`, `kitna`, `rate`, `ticket cost`, `kinne da`) -> send predefined multilingual price reply directing them to share travel dates/route on WhatsApp `+1 587-306-2221`.
 - **AI Path ONLY for Complex Queries**: Visa document checklists, baggage allowance questions, multi-city itineraries, or specific airline inquiries.
 
 ## Strict Style Rules

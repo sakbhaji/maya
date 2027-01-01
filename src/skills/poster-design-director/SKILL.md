@@ -22,7 +22,7 @@ metadata:
 ## Guruji Travel Brand Identity
 - **Brand Name**: GURUJI TRAVEL (Canada's Trusted India-Canada Travel Experts)
 - **Color Direction**: Warm Editorial Ivory (`#FAF7F2`), Deep Midnight Navy (`#0B1D3A`), Refined Champagne Gold (`#C8A24A`), Soft Warm Photography Tones
-- **Footer Contact Strip**: Minimal, refined, mobile-legible: `+1 780-263-2221  |  @gurujiinternationaltravel`
+- **Footer Contact Strip**: Minimal, refined, mobile-legible: `+1 587-306-2221  |  @gurujiinternationaltravel`
 - **Audience**: Indo-Canadian families, students, and business travelers in Edmonton, Toronto, Brampton, Surrey, Vancouver, and Calgary.
 
 ## 2026-2027 Anti-Cliché Creative Standard (CRITICAL)

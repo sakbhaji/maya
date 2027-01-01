@@ -27,6 +27,6 @@ metadata:
 3. **Packages/Hotels**: Destination, nights, number of adults/kids, rough budget in CAD.
 
 ## Conversion & Integrity Rules
-- Never quote fabricated live airline fares; provide clearly labeled estimates only if asked, or direct to Guruji Travel desk `+1 (416) 827-4163` for live GDS pricing.
+- Never quote fabricated live airline fares; provide clearly labeled estimates only if asked, or direct to Guruji Travel desk `+1 587-306-2221` for live GDS pricing.
 - Always confirm client details before creating/updating CRM bookings or sending an invoice.
 - Keep sales messages warm, trustworthy, and short (2–4 crisp lines in Hinglish or customer's preferred language).
