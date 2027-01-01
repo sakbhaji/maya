@@ -96,6 +96,12 @@ export const api = {
   getRemindersPreview: (days = 7) => request(`/api/visas/reminders/preview?days=${days}`),
   sendReminderWhatsApp: (body) =>
     request('/api/visas/reminders/send', { method: 'POST', body: JSON.stringify(body) }),
+  getRecommendedReminderTemplates: () => request('/api/visas/templates/recommended'),
+  submitRecommendedReminderTemplate: (name = '') =>
+    request('/api/visas/templates/submit-recommended', {
+      method: 'POST',
+      body: JSON.stringify(name ? { name } : {}),
+    }),
 
   // Team Accounts, Permissions, Activity Logs & Kanban Pipeline
   getTeamMe: () => request('/api/team/me'),

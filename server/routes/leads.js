@@ -193,6 +193,9 @@ router.post('/website', async (req, res) => {
       }
     }
 
+    const campaignId = String(body.campaign_id || body.utm_campaign || '').trim() || null;
+    const adId = String(body.ad_id || body.utm_content || '').trim() || null;
+
     let lead;
     if (existing) {
       const mergedNotes = [existing.notes, noteLine].filter(Boolean).join('\n');
@@ -204,6 +207,8 @@ router.post('/website', async (req, res) => {
         travel_month: travelMonth || existing.travel_month,
         temperature: 'Hot',
         notes: mergedNotes,
+        ...(campaignId && !existing.campaign_id ? { campaign_id: campaignId } : {}),
+        ...(adId && !existing.ad_id ? { ad_id: adId } : {}),
       });
     } else {
       lead = await db.createLead({
@@ -218,6 +223,8 @@ router.post('/website', async (req, res) => {
         temperature: 'Hot',
         status: 'New',
         notes: noteLine,
+        ...(campaignId ? { campaign_id: campaignId } : {}),
+        ...(adId ? { ad_id: adId } : {}),
       });
 
       if (supabase && lead?.id) {
@@ -535,6 +542,9 @@ router.post('/:id/convert', async (req, res) => {
       payment_status: body.payment_status || 'Pending',
       booking_status: body.booking_status || 'Confirmed',
       notes: body.notes || `Converted from CRM Lead (${lead.source})`,
+      ...(lead.campaign_id ? { campaign_id: lead.campaign_id } : {}),
+      ...(lead.ad_id ? { ad_id: lead.ad_id } : {}),
+      ...(lead.id ? { lead_id: lead.id } : {}),
     });
 
     const conversionNote = `[${new Date().toISOString()}] [Converted] Converted to Booking ${booking.booking_ref} ($${Number(booking.amount_cad || 0).toLocaleString()} CAD)`;

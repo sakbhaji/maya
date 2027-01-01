@@ -260,7 +260,8 @@ export function LeadsView({ onDataMutated, onAskAI }) {
     typeof window !== 'undefined' ? `${window.location.origin}/api/leads/website` : '/api/leads/website';
 
   const copyWebsiteSnippet = () => {
-    const snippet = `fetch('${websiteEndpoint}', {
+    const snippet = `const params = new URLSearchParams(window.location.search);
+fetch('${websiteEndpoint}', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
@@ -271,6 +272,8 @@ export function LeadsView({ onDataMutated, onAskAI }) {
     route_or_destination: 'Edmonton (YEG) -> Delhi (DEL)',
     travel_month: 'January 2027',
     budget_cad: 1800,
+    campaign_id: params.get('campaign_id') || params.get('utm_campaign') || '',
+    ad_id: params.get('ad_id') || params.get('utm_content') || '',
     message: 'Need 2 round-trip tickets'
   })
 });`;

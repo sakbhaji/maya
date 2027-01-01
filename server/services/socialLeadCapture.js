@@ -799,6 +799,7 @@ export async function captureSocialEnquiryLead({
   eventId = '',
   createdAt = '',
   autoSendWhatsApp = true,
+  notifyOwner = undefined,
   fetchFn = fetch,
 } = {}) {
   const cleanName = String(clientName || '').trim();
@@ -986,23 +987,34 @@ export async function captureSocialEnquiryLead({
     });
   }
 
-  // 3b. Auto Office/Owner Alert (defaults to +1 587-306-2221) via approved WhatsApp template with IATA airport codes
+  // 3b. Auto Office/Owner Alert (defaults to +1 587-306-2221) via approved `new_travel_enquiry_alert` (en) template
   let ownerAlertResult = null;
+  const allowOwnerAlert = notifyOwner !== undefined ? Boolean(notifyOwner) : Boolean(autoSendWhatsApp);
+  const hasQualifiedIntent = Boolean(
+    effectiveRoute ||
+      effectivePhone ||
+      details.travelMonth ||
+      (details.serviceInterest && details.serviceInterest !== 'Flight')
+  );
   const shouldAlertOwner =
-    autoSendWhatsApp &&
+    allowOwnerAlert &&
     isWhatsAppConfigured &&
     Boolean(config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber) &&
-    Boolean(effectiveRoute || effectivePhone) &&
-    (action === 'created' || Boolean(phoneInfo && !existingLead?.phone));
+    hasQualifiedIntent &&
+    (action === 'created' || Boolean(phoneInfo && !existingLead?.phone) || Boolean(notifyOwner));
   if (shouldAlertOwner) {
     ownerAlertResult = await sendOwnerLeadAlert({
       leadId: lead?.id || null,
       clientName: displayName,
       channel: channelLabel,
-      route: effectiveRoute,
+      route: effectiveRoute || details.serviceInterest || 'Travel Enquiry',
       travelMonth: lead?.travel_month || details.travelMonth || '',
       phone: effectivePhone,
       notes: snippet,
+      templateName: 'new_travel_enquiry_alert',
+      language: 'en',
+      useIataRoute: !details.serviceInterest || details.serviceInterest === 'Flight',
+      forceSend: false,
       fetchFn,
     });
   }

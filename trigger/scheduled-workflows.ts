@@ -9,6 +9,8 @@ import {
   setAgentState,
 } from '../server/services/skillLoader.js';
 import { supabase } from '../server/supabaseClient.js';
+import { runDueScheduledJobs } from '../server/services/agentScheduler.js';
+import { sendDailyOwnerReport } from '../server/services/dailyReportService.js';
 
 /**
  * Daily 6:00 AM Business Report (Client Timezone: America/Toronto — auto-adjusts for DST)
@@ -243,6 +245,62 @@ export const googleSheetsSyncTask = task({
     });
     const result = await syncCommandCentreToGoogleSheets(data, payload.spreadsheetId || '');
     logger.info('Google Sheets sync task finished', result);
+    return result;
+  },
+});
+
+/**
+ * Hourly JARVIS Durable Scheduler (America/Edmonton)
+ * Fires scheduled Content Calendar posts, opt-in lead follow-ups, and recurring jobs on time.
+ */
+export const jarvisHourlyScheduler = schedules.task({
+  id: 'jarvis-hourly-scheduler',
+  cron: {
+    pattern: '0 * * * *',
+    timezone: 'America/Edmonton',
+  },
+  maxDuration: 180,
+  retry: {
+    maxAttempts: 2,
+    minTimeoutInMs: 3000,
+    maxTimeoutInMs: 15000,
+    factor: 2,
+  },
+  run: async (payload) => {
+    const result = await runDueScheduledJobs('guruji_travel');
+    logger.info('Hourly JARVIS scheduler completed', {
+      scheduledAt: payload.timestamp,
+      timezone: payload.timezone,
+      ranCount: result?.ran?.length ?? 0,
+    });
+    return result;
+  },
+});
+
+/**
+ * Daily 8:00 AM Edmonton Owner Executive Briefing via WhatsApp (+1 587-306-2221)
+ */
+export const dailyOwnerReport8am = schedules.task({
+  id: 'daily-owner-report-8am',
+  cron: {
+    pattern: '0 8 * * *',
+    timezone: 'America/Edmonton',
+  },
+  maxDuration: 90,
+  retry: {
+    maxAttempts: 2,
+    minTimeoutInMs: 3000,
+    maxTimeoutInMs: 12000,
+    factor: 2,
+  },
+  run: async (payload) => {
+    const result = await sendDailyOwnerReport({ hours: 24 });
+    logger.info('Daily 8 AM owner WhatsApp report completed', {
+      scheduledAt: payload.timestamp,
+      ok: result?.ok,
+      toPhone: result?.toPhone,
+      status: result?.status,
+    });
     return result;
   },
 });

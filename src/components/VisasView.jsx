@@ -52,6 +52,7 @@ export function VisasView({ onDataMutated }) {
   const [visas, setVisas] = useState([]);
   const [leads, setLeads] = useState([]);
   const [reminders, setReminders] = useState(null);
+  const [recTemplates, setRecTemplates] = useState([]);
   const [tableReady, setTableReady] = useState(true);
   const [migrationHint, setMigrationHint] = useState('');
   const [loading, setLoading] = useState(true);
@@ -85,15 +86,17 @@ export function VisasView({ onDataMutated }) {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [vRes, rRes, lRes] = await Promise.all([
+      const [vRes, rRes, lRes, tRes] = await Promise.all([
         api.getVisas({ stage: stageFilter }),
         api.getRemindersPreview(7).catch(() => null),
         api.getLeads({ limit: 150 }).catch(() => []),
+        api.getRecommendedReminderTemplates().catch(() => null),
       ]);
       setVisas(vRes.visas || []);
       setTableReady(vRes.tableReady !== false);
       setMigrationHint(vRes.migrationRequired || '');
       if (rRes?.ok) setReminders(rRes);
+      if (tRes?.ok) setRecTemplates(tRes.templates || []);
       setLeads(Array.isArray(lRes) ? lRes : lRes?.leads || []);
     } catch (err) {
       flash('err', err.message || 'Could not load visas.');
@@ -222,6 +225,23 @@ export function VisasView({ onDataMutated }) {
       onDataMutated?.();
     } catch (err) {
       flash('err', err.message || 'Could not send reminder.');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const submitRecTemplate = async (name = '') => {
+    setBusyId(`tpl_${name || 'all'}`);
+    try {
+      const res = await api.submitRecommendedReminderTemplate(name);
+      if (!res.ok) {
+        const firstErr = (res.results || []).find((r) => !r.ok)?.error;
+        throw new Error(firstErr || 'Template submission failed.');
+      }
+      flash('ok', `Submitted ${name || 'all reminder templates'} to Meta for real review.`);
+      await loadAll();
+    } catch (err) {
+      flash('err', err.message || 'Could not submit template to Meta.');
     } finally {
       setBusyId('');
     }
@@ -556,6 +576,60 @@ export function VisasView({ onDataMutated }) {
         </>
       ) : (
         <div className="space-y-4">
+          {/* 24/7 Meta UTILITY Reminder Templates */}
+          {recTemplates.length > 0 && (
+            <div className="mac-surface rounded-[16px] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+                    24/7 WhatsApp Reminder Templates (Meta UTILITY)
+                  </h2>
+                  <p className="text-[11.5px] text-[var(--text-muted)]">
+                    Submit to Meta for real approval so payment, journey &amp; visa reminders work outside the 24-hour chat window.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {recTemplates.map((tpl) => {
+                  const statusCls =
+                    tpl.status === 'APPROVED'
+                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                      : tpl.status === 'PENDING'
+                        ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
+                        : tpl.status === 'REJECTED'
+                          ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25'
+                          : 'bg-zinc-500/10 text-[var(--text-secondary)] border-zinc-500/20';
+                  return (
+                    <div
+                      key={tpl.name}
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3 flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12px] font-semibold text-[var(--text-primary)] truncate">{tpl.label}</span>
+                          <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border shrink-0 ${statusCls}`}>
+                            {tpl.status}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-[var(--text-muted)] font-mono">{tpl.name} ({tpl.language})</div>
+                        <p className="text-[11px] text-[var(--text-secondary)] line-clamp-3">{tpl.body}</p>
+                      </div>
+                      {tpl.status === 'NOT_SUBMITTED' && (
+                        <button
+                          disabled={busyId === `tpl_${tpl.name}`}
+                          onClick={() => submitRecTemplate(tpl.name)}
+                          className="mac-btn-secondary w-full py-1.5 rounded-lg text-[11.5px] font-medium cursor-pointer"
+                        >
+                          {busyId === `tpl_${tpl.name}` ? 'Submitting...' : 'Submit to Meta'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {reminderSections.map(({ key, title, icon: Icon, items }) => (
             <div key={key} className="mac-surface rounded-[16px] p-4 space-y-3">
               <div className="flex items-center justify-between">

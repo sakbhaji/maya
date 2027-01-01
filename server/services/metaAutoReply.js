@@ -1053,6 +1053,7 @@ export async function processMetaWebhookPayload(payload, deps = {}) {
             replyText,
             eventId: event.eventId,
             autoSendWhatsApp: false,
+            notifyOwner: isDm,
             fetchFn: deps.fetchFn || fetch,
           });
         } catch {

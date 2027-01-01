@@ -2,9 +2,40 @@ import crypto from 'crypto';
 import express from 'express';
 import { isWhatsAppConfigured } from '../config.js';
 import { supabase } from '../supabaseClient.js';
-import { sendWhatsAppText } from './whatsapp.js';
+import { sendWhatsAppTemplate, sendWhatsAppText } from './whatsapp.js';
+import { createWhatsAppTemplate, listWhatsAppTemplates } from '../services/whatsappMetaService.js';
 
 const router = express.Router();
+
+export const RECOMMENDED_REMINDER_TEMPLATES = [
+  {
+    name: 'payment_due_reminder',
+    language: 'en',
+    category: 'UTILITY',
+    label: 'Payment Due Reminder',
+    body: 'Hello {{1}}, this is a friendly reminder from Guruji Travel regarding booking {{2}} ({{3}}). Your pending balance is CAD ${{4}}, due by {{5}}. Please reply once sent so we can confirm your booking.',
+    examples: ['Harpreet', 'GT-2027-101', 'YYZ to DEL', '650.00', '2027-02-10'],
+    footer: 'Guruji Travel Canada',
+  },
+  {
+    name: 'journey_checkin_reminder',
+    language: 'en',
+    category: 'UTILITY',
+    label: 'Pre-Departure Journey Reminder',
+    body: 'Hello {{1}}, wishing you a safe journey to {{2}} on {{3}} (Booking Ref: {{4}}). Please double-check your passport, visa, and baggage allowance, and arrive 3 hours early for international flights.',
+    examples: ['Harpreet', 'New Delhi (DEL)', '2027-02-15', 'GT-2027-101'],
+    footer: 'Guruji Travel Canada',
+  },
+  {
+    name: 'visa_appointment_reminder',
+    language: 'en',
+    category: 'UTILITY',
+    label: 'Visa Appointment Reminder',
+    body: 'Hello {{1}}, reminder from Guruji Travel: your {{2}} ({{3}}) appointment is scheduled for {{4}} (Ref: {{5}}). Please carry your original passport, appointment letter, and supporting documents.',
+    examples: ['Gurpreet', 'Super Visa', 'Biometrics', '2027-02-12', 'VS-2027-204'],
+    footer: 'Guruji Travel Canada',
+  },
+];
 
 const memoryVisas = new Map();
 
@@ -191,20 +222,90 @@ router.get('/reminders/preview', async (req, res) => {
   }
 });
 
-// POST /api/visas/reminders/send — Send a single reminder on WhatsApp & log in whatsapp_messages
+// GET /api/visas/templates/recommended — Check live Meta status of the 3 24/7 reminder templates
+router.get('/templates/recommended', async (_req, res) => {
+  try {
+    const meta = await listWhatsAppTemplates({ status: 'all', limit: 100 });
+    const existing = Array.isArray(meta?.templates) ? meta.templates : [];
+    const items = RECOMMENDED_REMINDER_TEMPLATES.map((tpl) => {
+      const match = existing.find(
+        (t) => t.name === tpl.name && (t.language === tpl.language || t.language === 'en_US')
+      );
+      return {
+        ...tpl,
+        status: match ? String(match.status || 'PENDING').toUpperCase() : 'NOT_SUBMITTED',
+        metaTemplateId: match?.id || null,
+        metaLanguage: match?.language || tpl.language,
+        rejectedReason: match?.rejected_reason || null,
+      };
+    });
+    return res.json({
+      ok: true,
+      metaConfigured: Boolean(meta?.configured),
+      metaError: meta?.ok ? null : meta?.error || null,
+      templates: items,
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/visas/templates/submit-recommended — Submit 1 (or all missing) reminder templates to Meta for real review
+router.post('/templates/submit-recommended', async (req, res) => {
+  try {
+    const targetName = String(req.body?.name || '').trim();
+    const candidates = targetName
+      ? RECOMMENDED_REMINDER_TEMPLATES.filter((t) => t.name === targetName)
+      : RECOMMENDED_REMINDER_TEMPLATES;
+    if (candidates.length === 0) {
+      return res.status(400).json({ ok: false, error: `Unknown reminder template: ${targetName}` });
+    }
+    const results = [];
+    for (const tpl of candidates) {
+      const submitted = await createWhatsAppTemplate({
+        name: tpl.name,
+        language: tpl.language,
+        category: tpl.category,
+        body: tpl.body,
+        examples: tpl.examples,
+        footer: tpl.footer,
+      });
+      results.push({ name: tpl.name, ...submitted });
+    }
+    return res.status(results.some((r) => r.ok) ? 201 : 400).json({
+      ok: results.every((r) => r.ok),
+      results,
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/visas/reminders/send — Send a reminder via direct text or approved UTILITY template & log in whatsapp_messages
 router.post('/reminders/send', async (req, res) => {
   try {
-    const { phone, message, client_name, kind = 'reminder' } = req.body || {};
+    const {
+      phone,
+      message,
+      client_name,
+      kind = 'reminder',
+      useTemplate = false,
+      templateName = '',
+      templateParams = [],
+      language = 'en',
+    } = req.body || {};
     const cleanPhone = String(phone || '').trim();
     const cleanMsg = String(message || '').trim();
-    if (!cleanPhone || !cleanMsg) {
-      return res.status(400).json({ ok: false, error: 'phone and message are required.' });
+    if (!cleanPhone || (!cleanMsg && !useTemplate)) {
+      return res.status(400).json({ ok: false, error: 'phone and message (or templateName) are required.' });
     }
     if (!isWhatsAppConfigured) {
       return res.status(400).json({ ok: false, error: 'WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID are not configured.' });
     }
 
-    const sent = await sendWhatsAppText(cleanPhone, cleanMsg);
+    const sent = useTemplate && templateName
+      ? await sendWhatsAppTemplate(cleanPhone, templateName, templateParams, language)
+      : await sendWhatsAppText(cleanPhone, cleanMsg);
     const waMessageId = sent?.messages?.[0]?.id || null;
 
     if (supabase) {
