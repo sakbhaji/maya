@@ -6,6 +6,7 @@ import { hasScope } from './agentAuth.js';
 import {
   generateMarketingPoster,
   getStoredPosterById,
+  listStoredPosters,
   sendWhatsAppImagePreview,
   sendWhatsAppMediaById,
   sendWhatsAppMediaTemplate,
@@ -878,8 +879,61 @@ export async function invokeAgentTool({
         break;
       }
       case 'list_content_history': {
-        const drafts = await agentStore.listDrafts(clientId, args.draft_type || 'all');
-        result = { ok: true, count: drafts.length, drafts };
+        const draftType = args.draft_type || 'all';
+        const drafts = await agentStore.listDrafts(clientId, draftType);
+        const includePosters = !draftType || draftType === 'all' || draftType === 'social_poster';
+        const unified = drafts.map((d) => ({
+          ...d,
+          asset_url: d.asset_url && String(d.asset_url).includes('token=') ? null : d.asset_url || null,
+          source: d.source || 'creative_draft',
+        }));
+
+        if (includePosters) {
+          const seenAssetIds = new Set(unified.map((d) => d.asset_id).filter(Boolean));
+          const [posters, privateAssets] = await Promise.all([
+            listStoredPosters(30).catch(() => []),
+            agentStore.listPrivateAssets(clientId, 30).catch(() => []),
+          ]);
+
+          for (const p of posters) {
+            if (!p?.posterId || seenAssetIds.has(p.posterId)) continue;
+            seenAssetIds.add(p.posterId);
+            unified.push({
+              id: p.posterId,
+              client_id: clientId,
+              draft_type: 'social_poster',
+              title: p.headline || p.topic || `Poster ${p.posterId}`,
+              body: p.caption || '',
+              hashtags: '',
+              asset_id: p.posterId,
+              asset_url: p.publicUrl || null,
+              status: 'ready',
+              source: 'poster_studio',
+              created_at: p.createdAt || new Date().toISOString(),
+            });
+          }
+
+          for (const a of privateAssets) {
+            if (!a?.assetId || seenAssetIds.has(a.assetId)) continue;
+            seenAssetIds.add(a.assetId);
+            unified.push({
+              id: a.assetId,
+              client_id: clientId,
+              draft_type: 'social_poster',
+              title: a.filename || `Uploaded Asset ${a.assetId}`,
+              body: '',
+              hashtags: '',
+              asset_id: a.assetId,
+              asset_url: null,
+              status: 'uploaded',
+              source: 'private_asset',
+              created_at: a.createdAt || new Date().toISOString(),
+            });
+          }
+        }
+
+        unified.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+        result = { ok: true, count: unified.length, drafts: unified };
         break;
       }
       case 'list_approvals': {

@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Image as ImageIcon,
   KeyRound,
   Pause,
@@ -14,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Scale,
+  Send,
   Settings2,
   ShieldAlert,
   ShieldCheck,
@@ -106,6 +108,11 @@ export function AgentHubView({ onDataMutated }) {
   const [copiedKey, setCopiedKey] = useState('');
   const [runtimePrompt, setRuntimePrompt] = useState('');
   const [runtimeResult, setRuntimeResult] = useState(null);
+  const [waSendTarget, setWaSendTarget] = useState(null);
+  const [waPhone, setWaPhone] = useState('+1 587-306-2221');
+  const [waCaption, setWaCaption] = useState('');
+  const [waTemplate, setWaTemplate] = useState('');
+  const [waSendStatus, setWaSendStatus] = useState(null);
 
   const notify = (msg) => {
     setToast(msg);
@@ -270,6 +277,54 @@ export function AgentHubView({ onDataMutated }) {
       await loadAll();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const openWaSend = (creative) => {
+    setWaSendTarget(creative);
+    setWaSendStatus(null);
+    setWaTemplate('');
+    const baseCaption = [creative.body || creative.caption || creative.title || '', creative.hashtags || '']
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    const signedCaption = /MAYA/i.test(baseCaption)
+      ? baseCaption
+      : `${baseCaption}${baseCaption ? '\n\n' : ''}— MAYA, Guruji Travel's AI Business Assistant`;
+    setWaCaption(signedCaption);
+  };
+
+  const handleSendPosterWhatsApp = async (e) => {
+    e.preventDefault();
+    if (!waSendTarget || !waPhone.trim()) return;
+    setBusy('wa-send');
+    setWaSendStatus(null);
+    setError('');
+    try {
+      const payload = {
+        phone: waPhone.trim(),
+        caption: waCaption.trim(),
+      };
+      if (waSendTarget.asset_id) {
+        payload.asset_id = waSendTarget.asset_id;
+      } else if (waSendTarget.asset_url && /^https:\/\//i.test(waSendTarget.asset_url)) {
+        payload.image_url = waSendTarget.asset_url;
+      }
+      if (waTemplate.trim()) {
+        payload.template_name = waTemplate.trim();
+      }
+      const res = await api.jarvisInvokeTool('send_whatsapp_media', payload);
+      setWaSendStatus(res);
+      if (res?.provider_accepted || res?.sent) {
+        notify(`WhatsApp poster accepted by Meta (${res.delivery_status || 'sent'}).`);
+      } else {
+        setError(res?.error || 'WhatsApp send was not accepted by Meta.');
+      }
+    } catch (err) {
+      setWaSendStatus({ ok: false, error: err.message });
+      setError(err.message || 'Failed to send poster on WhatsApp');
     } finally {
       setBusy('');
     }
@@ -764,90 +819,294 @@ export function AgentHubView({ onDataMutated }) {
 
       {/* TAB 4: CREATIVE STUDIO */}
       {subTab === 'creative' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-          <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {creatives.length === 0 ? (
-              <div className="sm:col-span-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-8 text-center text-xs text-[var(--text-muted)]">
-                No creative drafts yet. Generate a branded poster on the right or run the Daily 7 AM Poster job.
-              </div>
-            ) : (
-              creatives.map((c) => (
-                <div
-                  key={c.id}
-                  className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] overflow-hidden flex flex-col"
+        <div className="space-y-5">
+          {waSendTarget && (
+            <form
+              onSubmit={handleSendPosterWhatsApp}
+              className="rounded-2xl border border-[var(--accent)]/35 bg-[var(--bg-card)] p-4 space-y-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                    <Send className="w-4 h-4 text-[var(--accent)]" /> Send Poster via WhatsApp (MAYA)
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    Poster: <strong>{waSendTarget.title}</strong>
+                    {waSendTarget.asset_id ? ` · ID: ${waSendTarget.asset_id}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaSendTarget(null);
+                    setWaSendStatus(null);
+                  }}
+                  className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                 >
-                  {c.asset_url ? (
-                    <img
-                      src={c.asset_url}
-                      alt={c.title}
-                      className="w-full h-52 object-cover bg-[var(--bg-subtle)]"
-                    />
+                  Close
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'Pankaj Ji (Office)', phone: '+1 587-306-2221' },
+                  { label: 'Pankaj Ji (Mobile)', phone: '+1 416-827-4163' },
+                  { label: 'Edmonton Office', phone: '+1 780-263-2221' },
+                  { label: 'Avadh Ji (Test)', phone: '+91 8878933778' },
+                ].map((preset) => (
+                  <button
+                    key={preset.phone}
+                    type="button"
+                    onClick={() => setWaPhone(preset.phone)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border cursor-pointer transition ${
+                      waPhone === preset.phone
+                        ? 'bg-[var(--accent)] text-white border-[var(--accent)]'
+                        : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)] border-[var(--border-hairline)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    {preset.label}: {preset.phone}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                    Recipient WhatsApp Number
+                  </label>
+                  <input
+                    value={waPhone}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                    placeholder="+1 587-306-2221"
+                    required
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                    Approved Media Template Name (optional — needed if outside 24h window)
+                  </label>
+                  <input
+                    value={waTemplate}
+                    onChange={(e) => setWaTemplate(e.target.value)}
+                    placeholder="Leave blank if recipient messaged within 24h"
+                    className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Caption (signed by MAYA)
+                </label>
+                <textarea
+                  rows={3}
+                  value={waCaption}
+                  onChange={(e) => setWaCaption(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  Uploads image bytes directly to Meta Cloud API and returns real WhatsApp message_id & delivery status.
+                </span>
+                <button
+                  type="submit"
+                  disabled={busy === 'wa-send'}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {busy === 'wa-send' ? 'Sending via Meta...' : 'Send Poster on WhatsApp'}
+                </button>
+              </div>
+
+              {waSendStatus && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs ${
+                    waSendStatus.provider_accepted || waSendStatus.sent
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+                  }`}
+                >
+                  {waSendStatus.provider_accepted || waSendStatus.sent ? (
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        Accepted by Meta WhatsApp Cloud API · Status: {waSendStatus.delivery_status || 'sent'}
+                      </div>
+                      {waSendStatus.message_id && (
+                        <div className="font-mono text-[11px] break-all">
+                          Message ID: {waSendStatus.message_id}
+                        </div>
+                      )}
+                      {waSendStatus.db_error && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
+                          Note: Message was accepted by Meta, but DB log returned: {waSendStatus.db_error}
+                        </div>
+                      )}
+                    </div>
                   ) : (
-                    <div className="w-full h-32 bg-[var(--bg-subtle)] flex items-center justify-center text-xs text-[var(--text-muted)]">
-                      {c.draft_type}
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">
+                        Not sent ({waSendStatus.code || waSendStatus.delivery_status || 'blocked'})
+                      </div>
+                      <div>{waSendStatus.error || 'Meta did not accept the message.'}</div>
                     </div>
                   )}
-                  <div className="p-4 space-y-2 flex-1 flex flex-col">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[var(--text-primary)] truncate">{c.title}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border ${badgeClass(c.status)}`}>
-                        {c.status}
-                      </span>
-                    </div>
-                    {(c.body || c.caption) && (
-                      <p className="text-xs text-[var(--text-secondary)] line-clamp-3 whitespace-pre-wrap">
-                        {c.body || c.caption}
-                      </p>
-                    )}
-                    {c.hashtags && (
-                      <p className="text-[11px] text-[var(--accent)] line-clamp-2">{c.hashtags}</p>
-                    )}
-                    <div className="text-[10px] text-[var(--text-muted)] pt-1 mt-auto">
-                      {c.draft_type || c.channel} · {fmtTime(c.created_at)}
-                    </div>
-                  </div>
                 </div>
-              ))
-            )}
-          </div>
+              )}
+            </form>
+          )}
 
-          <form
-            onSubmit={handleGeneratePoster}
-            className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-4 space-y-3 h-fit"
-          >
-            <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[var(--accent)]" /> Generate Branded Poster
-            </h3>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              Uses Meta Muse Image / OpenAI / Gemini pipeline, stores in private asset storage, and queues an Owner Approval request before publishing.
-            </p>
-            <input
-              value={posterPrompt.occasion}
-              onChange={(e) => setPosterPrompt({ ...posterPrompt, occasion: e.target.value })}
-              placeholder="Occasion / Campaign Theme"
-              required
-              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
-            />
-            <input
-              value={posterPrompt.headline}
-              onChange={(e) => setPosterPrompt({ ...posterPrompt, headline: e.target.value })}
-              placeholder="Poster Headline"
-              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
-            />
-            <input
-              value={posterPrompt.subheadline}
-              onChange={(e) => setPosterPrompt({ ...posterPrompt, subheadline: e.target.value })}
-              placeholder="Subheadline / CTA"
-              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
-            />
-            <button
-              type="submit"
-              disabled={busy === 'gen-poster'}
-              className="w-full rounded-xl bg-[var(--accent)] text-white py-2 text-xs font-semibold cursor-pointer"
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {creatives.length === 0 ? (
+                <div className="sm:col-span-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-8 text-center text-xs text-[var(--text-muted)]">
+                  No posters or creative assets yet. Generate a branded poster on the right, use Poster Studio, or run the Daily 7 AM Poster job.
+                </div>
+              ) : (
+                creatives.map((c) => {
+                  const sourceLabel =
+                    c.source === 'poster_studio'
+                      ? 'Poster Studio'
+                      : c.source === 'private_asset'
+                        ? 'Agent Upload'
+                        : 'Creative Draft';
+                  return (
+                    <div
+                      key={c.id}
+                      className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] overflow-hidden flex flex-col"
+                    >
+                      {c.asset_url ? (
+                        <a
+                          href={c.asset_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block relative group"
+                          title="Open full poster image"
+                        >
+                          <img
+                            src={c.asset_url}
+                            alt={c.title}
+                            className="w-full h-56 object-cover bg-[var(--bg-subtle)]"
+                          />
+                        </a>
+                      ) : (
+                        <div className="w-full h-36 bg-[var(--bg-subtle)] flex items-center justify-center text-xs text-[var(--text-muted)]">
+                          {c.draft_type || 'poster'}
+                        </div>
+                      )}
+                      <div className="p-4 space-y-2 flex-1 flex flex-col">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-xs font-semibold text-[var(--text-primary)] leading-snug">
+                            {c.title}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium border shrink-0 ${badgeClass(c.status)}`}>
+                            {c.status}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-medium border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+                            {sourceLabel}
+                          </span>
+                          {c.asset_id && (
+                            <button
+                              type="button"
+                              onClick={() => copyText(`asset-${c.id}`, c.asset_id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono border border-[var(--border-hairline)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                              title="Copy Asset ID"
+                            >
+                              <span>{c.asset_id}</span>
+                              {copiedKey === `asset-${c.id}` ? (
+                                <Check className="w-2.5 h-2.5 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-2.5 h-2.5" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        {(c.body || c.caption) && (
+                          <p className="text-xs text-[var(--text-secondary)] line-clamp-3 whitespace-pre-wrap">
+                            {c.body || c.caption}
+                          </p>
+                        )}
+                        {c.hashtags && (
+                          <p className="text-[11px] text-[var(--accent)] line-clamp-2">{c.hashtags}</p>
+                        )}
+
+                        <div className="flex items-center justify-between gap-2 pt-2 mt-auto border-t border-[var(--border-hairline)]">
+                          <span className="text-[10px] text-[var(--text-muted)]">
+                            {fmtTime(c.created_at)}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {c.asset_url && (
+                              <a
+                                href={c.asset_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-hairline)] text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                              >
+                                <ExternalLink className="w-3 h-3" /> Open
+                              </a>
+                            )}
+                            {(c.asset_id || c.asset_url) && (
+                              <button
+                                type="button"
+                                onClick={() => openWaSend(c)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-medium hover:bg-emerald-700 cursor-pointer"
+                              >
+                                <Send className="w-3 h-3" /> WhatsApp
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form
+              onSubmit={handleGeneratePoster}
+              className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-card)] p-4 space-y-3 h-fit"
             >
-              {busy === 'gen-poster' ? 'Generating Poster...' : 'Generate & Queue Approval'}
-            </button>
-          </form>
+              <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[var(--accent)]" /> Generate Branded Poster
+              </h3>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Uses Meta Muse Image / OpenAI / Gemini pipeline, stores in private asset storage, and queues an Owner Approval request before publishing.
+              </p>
+              <input
+                value={posterPrompt.occasion}
+                onChange={(e) => setPosterPrompt({ ...posterPrompt, occasion: e.target.value })}
+                placeholder="Occasion / Campaign Theme"
+                required
+                className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              />
+              <input
+                value={posterPrompt.headline}
+                onChange={(e) => setPosterPrompt({ ...posterPrompt, headline: e.target.value })}
+                placeholder="Poster Headline"
+                className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              />
+              <input
+                value={posterPrompt.subheadline}
+                onChange={(e) => setPosterPrompt({ ...posterPrompt, subheadline: e.target.value })}
+                placeholder="Subheadline / CTA"
+                className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
+              />
+              <button
+                type="submit"
+                disabled={busy === 'gen-poster'}
+                className="w-full rounded-xl bg-[var(--accent)] text-white py-2 text-xs font-semibold cursor-pointer"
+              >
+                {busy === 'gen-poster' ? 'Generating Poster...' : 'Generate & Queue Approval'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 

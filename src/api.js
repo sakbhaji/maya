@@ -207,6 +207,11 @@ export const api = {
     request(`/api/jarvis/creatives${type ? `?type=${encodeURIComponent(type)}` : ''}`),
   jarvisGenerateCreative: (body) =>
     request('/api/jarvis/creatives/generate', { method: 'POST', body: JSON.stringify(body) }),
+  jarvisInvokeTool: (name, body = {}) =>
+    request(`/api/jarvis/tools/${encodeURIComponent(name)}`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   jarvisListApprovals: (status = 'all') =>
     request(`/api/jarvis/approvals${status ? `?status=${encodeURIComponent(status)}` : ''}`),

@@ -4,7 +4,7 @@ import { authenticateAgentRequest, createAgentCredential } from '../services/age
 import { AGENT_TOOL_DEFINITIONS, invokeAgentTool } from '../services/agentTools.js';
 import { executeScheduledJob, runDueScheduledJobs } from '../services/agentScheduler.js';
 import { runJarvisOpenAiRuntime } from '../services/jarvisOpenAiRuntime.js';
-import { publishInstagramPost } from '../services/posterStudio.js';
+import { listStoredPosters, publishInstagramPost } from '../services/posterStudio.js';
 import {
   createWhatsAppTemplate,
   getWhatsAppPricingAnalytics,
@@ -86,6 +86,75 @@ router.all('/scheduler/tick', async (req, res) => {
 
 router.use(resolveRequestContext);
 
+async function listUnifiedCreatives(clientId, type = 'all', { includePrivatePreviewUrl = false } = {}) {
+  const [drafts, storedPosters, privateAssets] = await Promise.all([
+    agentStore.listDrafts(clientId, type),
+    type === 'all' || type === 'social_poster' ? listStoredPosters(30).catch(() => []) : Promise.resolve([]),
+    type === 'all' || type === 'social_poster' ? agentStore.listPrivateAssets(clientId, 30).catch(() => []) : Promise.resolve([]),
+  ]);
+
+  const byAssetId = new Map();
+  const unified = [];
+
+  for (const d of drafts || []) {
+    const item = { ...d, source_kind: 'creative_draft' };
+    unified.push(item);
+    if (d.asset_id) byAssetId.set(d.asset_id, item);
+  }
+
+  for (const p of storedPosters || []) {
+    if (!p?.posterId) continue;
+    if (byAssetId.has(p.posterId)) {
+      const existing = byAssetId.get(p.posterId);
+      if (!existing.asset_url && p.publicUrl) existing.asset_url = p.publicUrl;
+      if (!existing.metadata?.modelUsed && p.modelUsed) {
+        existing.metadata = { ...(existing.metadata || {}), modelUsed: p.modelUsed };
+      }
+      continue;
+    }
+    const item = {
+      id: p.posterId,
+      client_id: clientId,
+      draft_type: 'social_poster',
+      title: p.headline || p.topic || `Poster ${p.posterId}`,
+      body: p.caption || p.topic || '',
+      hashtags: '',
+      asset_id: p.posterId,
+      asset_url: p.publicUrl || `/api/posters/${p.posterId}.${String(p.mimeType || '').includes('jpeg') ? 'jpg' : 'png'}`,
+      status: 'active',
+      created_by: p.modelUsed ? `MAYA Poster Studio (${p.modelUsed})` : 'MAYA Poster Studio',
+      created_at: p.createdAt || new Date().toISOString(),
+      source_kind: 'poster_studio',
+      metadata: { modelUsed: p.modelUsed || null, mimeType: p.mimeType || 'image/png', topic: p.topic || '' },
+    };
+    unified.push(item);
+    byAssetId.set(p.posterId, item);
+  }
+
+  for (const a of privateAssets || []) {
+    if (!a?.assetId || byAssetId.has(a.assetId)) continue;
+    const item = {
+      id: a.assetId,
+      client_id: clientId,
+      draft_type: 'social_poster',
+      title: a.filename || `Uploaded Asset ${a.assetId}`,
+      body: `Private image asset (${a.sizeKb || 0} KB · ${a.mimeType || 'image/png'})`,
+      hashtags: '',
+      asset_id: a.assetId,
+      asset_url: includePrivatePreviewUrl && a.accessToken ? `/api/jarvis/assets/${a.assetId}?token=${a.accessToken}` : null,
+      status: 'active',
+      created_by: 'AI Agent Upload',
+      created_at: a.created_at || new Date().toISOString(),
+      source_kind: 'private_asset',
+      metadata: { sizeKb: a.sizeKb || 0, mimeType: a.mimeType || 'image/png', filename: a.filename || '' },
+    };
+    unified.push(item);
+    byAssetId.set(a.assetId, item);
+  }
+
+  return unified.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+}
+
 // 1. AI-Friendly Business Overview & Integration Metadata
 router.get('/overview', async (req, res) => {
   try {
@@ -96,7 +165,7 @@ router.get('/overview', async (req, res) => {
       agentStore.listMemory(cid, { limit: 100 }),
       agentStore.listApprovals(cid, 'all'),
       agentStore.listJobs(cid),
-      agentStore.listDrafts(cid, 'all'),
+      listUnifiedCreatives(cid, 'all', { includePrivatePreviewUrl: !req.isExternalAgent }),
       agentStore.listAuditLogs(cid, 30),
     ]);
     const origin = getPublicOrigin(req);
@@ -267,10 +336,12 @@ router.post('/jobs/:id/run', async (req, res) => {
   }
 });
 
-// 5. Creative Studio
+// 5. Creative Studio (Unified: Creative Drafts + MAYA Poster Studio + Private Agent Assets)
 router.get('/creatives', async (req, res) => {
   try {
-    const drafts = await agentStore.listDrafts(req.clientId, req.query.type || 'all');
+    const drafts = await listUnifiedCreatives(req.clientId, req.query.type || 'all', {
+      includePrivatePreviewUrl: !req.isExternalAgent,
+    });
     return res.json({ ok: true, count: drafts.length, drafts });
   } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });

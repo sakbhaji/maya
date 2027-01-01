@@ -779,4 +779,26 @@ export const agentStore = {
     }
     return null;
   },
+
+  async listPrivateAssets(clientId = DEFAULT_CLIENT_ID, limit = 30) {
+    const cid = String(clientId || DEFAULT_CLIENT_ID).trim();
+    const hydrated = await hydrateFallbackKind('private_asset', cid);
+    const merged = new Map(
+      Array.from(memoryFallback.assets.values())
+        .filter((a) => a.client_id === cid)
+        .map((a) => [a.assetId, a])
+    );
+    if (hydrated) {
+      for (const [k, v] of hydrated) {
+        if (v && v.client_id === cid) {
+          memoryFallback.assets.set(k, v);
+          merged.set(k, v);
+        }
+      }
+    }
+    return Array.from(merged.values())
+      .map(({ base64Data, ...meta }) => meta)
+      .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))
+      .slice(0, limit);
+  },
 };
