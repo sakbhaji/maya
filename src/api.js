@@ -25,8 +25,11 @@ async function request(url, options = {}) {
 
 export const api = {
   authSession: () => request('/api/auth/session'),
-  authLogin: (password) =>
-    request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  authLogin: (password, email = '') =>
+    request('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(email ? { email, password } : { password }),
+    }),
   authLogout: () => request('/api/auth/logout', { method: 'POST' }),
   getStatus: () => request('/api/dashboard/status'),
   getDashboard: () => request('/api/dashboard'),
@@ -93,6 +96,15 @@ export const api = {
   getRemindersPreview: (days = 7) => request(`/api/visas/reminders/preview?days=${days}`),
   sendReminderWhatsApp: (body) =>
     request('/api/visas/reminders/send', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Team Accounts, Permissions, Activity Logs & Kanban Pipeline
+  getTeamMe: () => request('/api/team/me'),
+  getTeamPipeline: () => request('/api/team/pipeline'),
+  getTeamUsers: () => request('/api/team/users'),
+  createTeamUser: (body) => request('/api/team/users', { method: 'POST', body: JSON.stringify(body) }),
+  updateTeamUser: (id, body) => request(`/api/team/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteTeamUser: (id) => request(`/api/team/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getTeamActivity: (limit = 60) => request(`/api/team/activity?limit=${limit}`),
 
   // Quotes & Flight Comparison Pipeline
   searchQuoteFlights: (body) =>

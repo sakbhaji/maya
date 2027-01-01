@@ -3,6 +3,7 @@ import { Lock, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
 
 export function LoginGate({ onAuthenticated }) {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -13,10 +14,10 @@ export function LoginGate({ onAuthenticated }) {
     setSubmitting(true);
     setError('');
     try {
-      await api.authLogin(password);
+      await api.authLogin(password, email.trim());
       onAuthenticated();
     } catch (err) {
-      setError(err.message || 'Invalid password');
+      setError(err.message || 'Invalid credentials');
     } finally {
       setSubmitting(false);
     }
@@ -34,7 +35,7 @@ export function LoginGate({ onAuthenticated }) {
               Guruji Travel JARVIS
             </h1>
             <p className="text-xs text-[var(--text-muted)]">
-              Protected Owner Workspace
+              Owner &amp; Team Workspace
             </p>
           </div>
         </div>
@@ -42,13 +43,26 @@ export function LoginGate({ onAuthenticated }) {
         <form onSubmit={handleSubmit} className="space-y-3.5">
           <div>
             <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
-              Dashboard Password
+              Staff Email <span className="text-[var(--text-muted)] font-normal">(blank for Owner)</span>
+            </label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="agent@gurujitravel.ca (optional)"
+              className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
+              Password
             </label>
             <input
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter owner password"
+              placeholder={email.trim() ? 'Enter staff password' : 'Enter owner password'}
               autoFocus
               required
               className="w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"

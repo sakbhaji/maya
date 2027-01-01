@@ -2,6 +2,33 @@ import crypto from 'crypto';
 import express from 'express';
 import { authenticateAgentRequest } from '../services/agentAuth.js';
 import { agentStore, DEFAULT_CLIENT_ID } from '../services/agentStore.js';
+import { appendTeamActivity, findTeamUserByEmail, verifyPassword } from '../routes/team.js';
+import { supabase } from '../supabaseClient.js';
+
+const ROLE_ALLOWED_PREFIXES = {
+  owner: null, // full access
+  sales_agent: [
+    '/api/leads', '/api/quotes', '/api/bookings', '/api/followups',
+    '/api/inbox', '/api/whatsapp', '/api/chat', '/api/voice',
+    '/api/dashboard', '/api/invoices', '/api/team/me', '/api/team/pipeline',
+  ],
+  visa_specialist: [
+    '/api/visas', '/api/leads', '/api/bookings', '/api/followups',
+    '/api/inbox', '/api/chat', '/api/voice', '/api/dashboard',
+    '/api/team/me', '/api/team/pipeline',
+  ],
+  marketing: [
+    '/api/jarvis/calendar', '/api/jarvis/creatives', '/api/jarvis/whatsapp',
+    '/api/jarvis/overview', '/api/campaigns', '/api/dashboard',
+    '/api/posters', '/api/team/me',
+  ],
+};
+
+function isPathAllowedForRole(role, reqPath) {
+  if (!role || role === 'owner') return true;
+  const prefixes = ROLE_ALLOWED_PREFIXES[role] || [];
+  return prefixes.some((pfx) => reqPath === pfx || reqPath.startsWith(`${pfx}/`));
+}
 
 const SESSION_COOKIE_NAME = 'gt_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -47,10 +74,13 @@ export function parseCookies(cookieHeader = '') {
   return out;
 }
 
-export function signOwnerSessionToken({ role = 'owner', clientId = DEFAULT_CLIENT_ID } = {}) {
+export function signOwnerSessionToken({ role = 'owner', clientId = DEFAULT_CLIENT_ID, name = 'Owner Dashboard', email = null, userId = 'owner_dashboard' } = {}) {
   const payload = {
     role,
     client_id: clientId,
+    name,
+    email,
+    userId,
     iat: Date.now(),
     exp: Date.now() + SESSION_TTL_MS,
   };
@@ -145,19 +175,28 @@ export async function requireApiAuth(req, res, next) {
     return next();
   }
 
-  // 2. Check signed Owner Dashboard Session Cookie
+  // 2. Check signed Dashboard Session Cookie (Owner or Team member with role-based permissions)
   const cookies = parseCookies(req.headers.cookie || '');
   const session = verifyOwnerSessionToken(cookies[SESSION_COOKIE_NAME]);
   if (session) {
+    const role = session.role || 'owner';
+    const reqPath = String(req.path || req.originalUrl || '').split('?')[0];
+    if (!isPathAllowedForRole(role, reqPath)) {
+      return res.status(403).json({
+        ok: false,
+        error: `Role "${role}" does not have permission to access ${reqPath}.`,
+      });
+    }
     req.authPrincipal = {
-      id: 'owner_dashboard',
+      id: session.userId || 'owner_dashboard',
       client_id: session.client_id || DEFAULT_CLIENT_ID,
-      name: 'Owner Dashboard',
-      role: 'owner',
-      scopes: ['read', 'write', 'schedule', '*'],
+      name: session.name || 'Owner Dashboard',
+      email: session.email || null,
+      role,
+      scopes: role === 'owner' ? ['read', 'write', 'schedule', '*'] : ['read', 'write'],
       status: 'active',
     };
-    req.isOwnerSession = true;
+    req.isOwnerSession = role === 'owner';
     return next();
   }
 
@@ -195,14 +234,66 @@ authRouter.get('/session', (req, res) => {
     passwordProtected: passwordEnabled,
     authenticated: passwordEnabled ? Boolean(session) : true,
     role: session ? session.role : passwordEnabled ? null : 'owner',
+    user: session
+      ? { name: session.name || 'Owner', email: session.email || null, role: session.role || 'owner' }
+      : passwordEnabled
+        ? null
+        : { name: 'Owner', email: null, role: 'owner' },
     clientId: session?.client_id || DEFAULT_CLIENT_ID,
   });
 });
 
 authRouter.post('/login', async (req, res) => {
   const expected = getDashboardPassword();
+  const email = String(req.body?.email || '').trim().toLowerCase();
   const supplied = String(req.body?.password || '');
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
 
+  // Team member login when email is provided
+  if (email) {
+    const member = await findTeamUserByEmail(email);
+    if (!member || member.status !== 'active' || !verifyPassword(supplied, member.password_hash)) {
+      await appendTeamActivity({
+        actorName: email,
+        actorEmail: email,
+        actorRole: 'unknown',
+        action: 'auth:login_failed',
+        summary: `Failed team login attempt for ${email}`,
+      }).catch(() => {});
+      return res.status(401).json({ ok: false, error: 'Invalid email, password, or account paused.' });
+    }
+    if (supabase && member.id) {
+      void supabase.from('team_users').update({ last_login_at: new Date().toISOString() }).eq('id', member.id).catch(() => {});
+    }
+    const token = signOwnerSessionToken({
+      role: member.role,
+      clientId: DEFAULT_CLIENT_ID,
+      name: member.name,
+      email: member.email,
+      userId: member.id,
+    });
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}; SameSite=Lax${isHttps ? '; Secure' : ''}`
+    );
+    await appendTeamActivity({
+      actorName: member.name,
+      actorEmail: member.email,
+      actorRole: member.role,
+      action: 'auth:login',
+      summary: `${member.name} (${member.role}) signed in`,
+    }).catch(() => {});
+    return res.json({
+      ok: true,
+      authenticated: true,
+      role: member.role,
+      user: { name: member.name, email: member.email, role: member.role },
+      clientId: DEFAULT_CLIENT_ID,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  // Master Owner password login (leave email blank)
   if (!expected) {
     return res.status(400).json({
       ok: false,
@@ -226,15 +317,14 @@ authRouter.post('/login', async (req, res) => {
     return res.status(401).json({ ok: false, error: 'Invalid password.' });
   }
 
-  const token = signOwnerSessionToken({ role: 'owner', clientId: DEFAULT_CLIENT_ID });
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const token = signOwnerSessionToken({ role: 'owner', clientId: DEFAULT_CLIENT_ID, name: 'Owner (Pankaj Ji)' });
   res.setHeader(
     'Set-Cookie',
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}; SameSite=Lax${isHttps ? '; Secure' : ''}`
   );
 
-  await agentStore
-    .appendAuditLog({
+  await Promise.allSettled([
+    agentStore.appendAuditLog({
       clientId: DEFAULT_CLIENT_ID,
       actor: 'owner_dashboard',
       actorRole: 'owner',
@@ -243,13 +333,20 @@ authRouter.post('/login', async (req, res) => {
       scopeRequired: 'admin',
       status: 'executed',
       summary: 'Owner authenticated via dashboard password',
-    })
-    .catch(() => {});
+    }),
+    appendTeamActivity({
+      actorName: 'Owner (Pankaj Ji)',
+      actorRole: 'owner',
+      action: 'auth:login',
+      summary: 'Owner authenticated via master dashboard password',
+    }),
+  ]);
 
   return res.json({
     ok: true,
     authenticated: true,
     role: 'owner',
+    user: { name: 'Owner (Pankaj Ji)', email: null, role: 'owner' },
     clientId: DEFAULT_CLIENT_ID,
     timestamp: new Date().toISOString(),
   });
