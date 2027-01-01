@@ -4,7 +4,7 @@ import { supabase } from '../supabaseClient.js';
 import { generateDmChatReply, sanitizeDmReply } from '../services/metaAutoReply.js';
 import { isEmergencyStopped } from '../services/mayaPolicy.js';
 import { getOwnerProfile, handleOwnerWhatsAppCommand, isOwnerWhatsApp } from '../services/ownerBossMode.js';
-import { extractTravelDetails, getActiveOwnerAlertNumber } from '../services/socialLeadCapture.js';
+import { extractTravelDetails, getActiveOwnerAlertNumber, sendOwnerLeadAlert } from '../services/socialLeadCapture.js';
 import {
   claimReplySlot,
   recordIncomingWebhookEvent,
@@ -702,11 +702,34 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
 
             if (flowTurn.completed && flowTurn.summaryNote && isWhatsAppConfigured && typeof deps.sendFn !== 'function') {
               try {
-                const ownerPhone = await getActiveOwnerAlertNumber().catch(() => config.officeAlertWhatsAppNumber || '+15873062221');
-                const alertText = `Namaste Pankaj Ji! New WhatsApp Flow Enquiry:\nClient: ${clientName} (+${fromPhone})\n${flowTurn.summaryNote}`;
-                await sendWhatsAppText(ownerPhone, alertText);
+                const v = flowTurn.vars || {};
+                const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '').trim();
+                const alertRoute =
+                  flowTurn.leadUpdate?.route_or_destination ||
+                  v.route ||
+                  v.destination ||
+                  (v.applying_from && v.visiting_country ? `${v.applying_from} -> ${v.visiting_country}` : '') ||
+                  v.selection ||
+                  serviceLabel;
+                const alertMonth = v.dates || v.selection || 'Flexible / TBD';
+                const alertTravellers = v.people || (v.selection && /visa/i.test(serviceLabel) ? v.selection : 'TBD');
+                const compactNotes = Object.entries(v)
+                  .map(([k, val]) => `${k}: ${val}`)
+                  .join(' | ')
+                  .slice(0, 180);
+                await sendOwnerLeadAlert({
+                  leadId,
+                  clientName,
+                  channel: `WhatsApp (${serviceLabel})`,
+                  route: alertRoute,
+                  travelMonth: alertMonth,
+                  travellers: alertTravellers,
+                  phone: `+${fromPhone}`,
+                  notes: compactNotes || flowTurn.summaryNote,
+                  forceSend: true,
+                });
               } catch {
-                // non-blocking if office window is closed
+                // non-blocking
               }
             }
 
