@@ -495,8 +495,22 @@ export async function sendWhatsAppDirectText({
 }
 
 /**
- * Send an automated IATA airport-code WhatsApp template alert to Office/Owner WhatsApp
+ * Sanitize any value for Meta WhatsApp Cloud API template body parameters.
+ * Meta rejects newlines, tabs, or 4+ consecutive spaces inside template params.
+ */
+function sanitizeTemplateParam(value, maxLen = 120) {
+  const cleaned = String(value ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return '-';
+  return cleaned.slice(0, maxLen);
+}
+
+/**
+ * Send an automated WhatsApp template alert to Office/Owner WhatsApp
  * (defaults to Pankaj Ji's Office WhatsApp +1 587-306-2221, or dynamic override in Supabase).
+ * Strictly uses `new_travel_enquiry_alert` with language `en` (English, ID 2618006078676782).
  */
 export async function sendOwnerLeadAlert({
   leadId = null,
@@ -508,96 +522,171 @@ export async function sendOwnerLeadAlert({
   phone = '',
   notes = '',
   toPhone = '',
+  templateName: templateNameOverride = '',
+  language: languageOverride = '',
+  useIataRoute = true,
   forceSend = false,
   fetchFn = fetch,
 } = {}) {
   const resolvedTarget = String(toPhone || '').trim() || (await getActiveOwnerAlertNumber());
   const ownerDigits = resolvedTarget.replace(/\D/g, '');
+  const templateName = String(
+    templateNameOverride || config.ownerAlertTemplateName || 'new_travel_enquiry_alert'
+  ).trim();
+  // Always pin `new_travel_enquiry_alert` to `en` (English, Meta ID 2618006078676782)
+  // unless the caller explicitly overrides language, so stale `en_US` env vars never send the wrong variant.
+  const resolvedLang =
+    String(languageOverride || '').trim() ||
+    (templateName === 'new_travel_enquiry_alert'
+      ? 'en'
+      : config.ownerAlertTemplateLanguage || 'en');
+
   if (!isWhatsAppConfigured || !ownerDigits || ownerDigits.length < 10) {
-    return { sent: false, status: 'skipped_not_configured', toPhone: resolvedTarget || null };
+    console.warn('[Owner Alert Skipped]', {
+      configured: isWhatsAppConfigured,
+      toPhone: resolvedTarget || null,
+      clientName,
+      templateName,
+      language: resolvedLang,
+    });
+    return {
+      sent: false,
+      status: 'skipped_not_configured',
+      toPhone: resolvedTarget || null,
+      template: templateName,
+      language: resolvedLang,
+    };
   }
 
-  const iataRoute = formatRouteWithIata(route);
-  const templateName = config.ownerAlertTemplateName || 'new_travel_enquiry_alert';
+  const routeParam = useIataRoute
+    ? sanitizeTemplateParam(formatRouteWithIata(route), 120)
+    : sanitizeTemplateParam(route || 'Travel Enquiry', 120);
+  const clientParam = sanitizeTemplateParam(clientName || 'New Client', 80);
+  const channelParam = sanitizeTemplateParam(channel || 'WhatsApp', 40);
+  const datesParam = sanitizeTemplateParam(travelMonth || 'Flexible / TBD', 60);
+  const travellersParam = sanitizeTemplateParam(travellers || 'TBD', 40);
+  const contactParam = sanitizeTemplateParam(phone || 'No phone shared yet (DM reply)', 60);
+  const notesParam = sanitizeTemplateParam(notes || 'Please check best available fares', 180);
+
   const params = [
-    String(clientName || 'New Client').trim().slice(0, 80),
-    String(channel || 'Social DM').trim().slice(0, 40),
-    iataRoute,
-    String(travelMonth || 'Flexible / TBD').trim().slice(0, 60),
-    String(travellers || 'TBD').trim().slice(0, 40),
-    String(phone || 'No phone shared yet (DM reply)').trim().slice(0, 60),
-    String(notes || 'Please check best available fares').replace(/\s+/g, ' ').trim().slice(0, 180),
+    clientParam,
+    channelParam,
+    routeParam,
+    datesParam,
+    travellersParam,
+    contactParam,
+    notesParam,
   ];
 
-  // Avoid duplicate automatic owner alerts for the same lead (unless manually forwarded with forceSend)
-  if (!forceSend && supabase && leadId) {
+  // Avoid duplicate automatic owner alerts for the same customer within 24h
+  // while keeping alert logs isolated from customer threads (`lead_id: null`).
+  if (!forceSend && supabase) {
     try {
-      const { data: prev } = await supabase
+      const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const customerTail10 = String(phone || '').replace(/\D/g, '').slice(-10);
+      let query = supabase
         .from('whatsapp_messages')
-        .select('id')
-        .eq('lead_id', leadId)
+        .select('id, message_text')
         .eq('direction', 'Outbound')
+        .neq('delivery_status', 'Failed')
         .ilike('phone_number', `%${ownerDigits.slice(-10)}%`)
-        .ilike('message_text', `%[Owner Alert]%`)
-        .limit(1);
+        .ilike('message_text', '%[Owner Alert%')
+        .gte('created_at', sinceIso);
+      if (customerTail10.length === 10) {
+        query = query.ilike('message_text', `%${customerTail10}%`);
+      } else if (clientParam && clientParam !== '-') {
+        query = query.ilike('message_text', `%${clientParam}%`);
+      } else if (leadId) {
+        query = query.eq('lead_id', leadId);
+      }
+      const { data: prev } = await query.limit(1);
       if (prev && prev.length > 0) {
-        return { sent: false, status: 'already_alerted', toPhone: `+${ownerDigits}` };
+        return {
+          sent: false,
+          status: 'already_alerted',
+          toPhone: `+${ownerDigits}`,
+          template: templateName,
+          language: resolvedLang,
+        };
       }
     } catch {
       // non-blocking
     }
   }
 
+  const logFailedAlert = async (reason, errorCode = null) => {
+    console.error('[Owner Alert Failed]', {
+      toPhone: `+${ownerDigits}`,
+      template: templateName,
+      language: resolvedLang,
+      clientName: clientParam,
+      channel: channelParam,
+      errorCode,
+      reason,
+    });
+    if (supabase) {
+      try {
+        await supabase.from('whatsapp_messages').insert({
+          wa_message_id: null,
+          phone_number: `+${ownerDigits}`,
+          client_name: 'Pankaj Ji (Office Alert)',
+          lead_id: null,
+          direction: 'Outbound',
+          message_text: `[Owner Alert FAILED | ${templateName} (${resolvedLang})] ${clientParam} | ${channelParam} | ${routeParam} | Error: ${sanitizeTemplateParam(reason, 240)}`,
+          replied_by_maya: true,
+          delivery_status: 'Failed',
+        });
+      } catch {
+        // non-blocking
+      }
+    }
+  };
+
   try {
     const version = config.metaGraphApiVersion || 'v27.0';
     const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
-    const primaryLang = config.ownerAlertTemplateLanguage || 'en';
-    const langOrder = Array.from(new Set([primaryLang, 'en', 'en_US'].filter(Boolean)));
 
-    let res = null;
-    let data = {};
-    let usedLang = primaryLang;
-
-    for (const langCode of langOrder) {
-      usedLang = langCode;
-      res = await fetchWithTimeout(
-        fetchFn,
-        url,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${config.whatsappToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            to: ownerDigits,
-            type: 'template',
-            template: {
-              name: templateName,
-              language: { code: langCode },
-              components: [
-                {
-                  type: 'body',
-                  parameters: params.map((text) => ({ type: 'text', text: text || '-' })),
-                },
-              ],
-            },
-          }),
+    const res = await fetchWithTimeout(
+      fetchFn,
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.whatsappToken}`,
+          'Content-Type': 'application/json',
         },
-        GRAPH_TIMEOUT_MS
-      );
-      data = await res.json().catch(() => ({}));
-      if (res.ok) break;
-    }
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to: ownerDigits,
+          type: 'template',
+          template: {
+            name: templateName,
+            language: { code: resolvedLang },
+            components: [
+              {
+                type: 'body',
+                parameters: params.map((text) => ({ type: 'text', text })),
+              },
+            ],
+          },
+        }),
+      },
+      GRAPH_TIMEOUT_MS
+    );
+    const data = await res.json().catch(() => ({}));
 
-    if (!res || !res.ok) {
+    if (!res.ok) {
+      const reason = data?.error?.message || `Owner alert HTTP ${res.status}`;
+      const errorCode = data?.error?.code || null;
+      await logFailedAlert(reason, errorCode);
       return {
         sent: false,
         status: 'api_error',
         toPhone: `+${ownerDigits}`,
-        template: `${templateName} (${usedLang})`,
-        reason: data?.error?.message || `Owner alert HTTP ${res?.status || 500}`,
+        template: templateName,
+        language: resolvedLang,
+        errorCode,
+        reason,
       };
     }
 
@@ -611,7 +700,7 @@ export async function sendOwnerLeadAlert({
           client_name: 'Pankaj Ji (Office Alert)',
           lead_id: null,
           direction: 'Outbound',
-          message_text: `[Owner Alert] ${clientName} | ${channel} | ${iataRoute} | ${travelMonth || 'TBD'} | ${phone || 'No phone (DM)'}`,
+          message_text: `[Owner Alert | ${templateName} (${resolvedLang})] ${clientParam} | ${channelParam} | ${routeParam} | ${datesParam} | ${travellersParam} | ${contactParam} | ${notesParam}`.slice(0, 1000),
           replied_by_maya: true,
           delivery_status: 'Sent',
         });
@@ -620,9 +709,25 @@ export async function sendOwnerLeadAlert({
       }
     }
 
-    return { sent: true, status: messageStatus, messageId, toPhone: `+${ownerDigits}`, iataRoute, language: usedLang };
+    return {
+      sent: true,
+      status: messageStatus,
+      messageId,
+      toPhone: `+${ownerDigits}`,
+      template: templateName,
+      language: resolvedLang,
+      iataRoute: routeParam,
+    };
   } catch (err) {
-    return { sent: false, status: 'api_error', toPhone: `+${ownerDigits}`, reason: err.message };
+    await logFailedAlert(err.message);
+    return {
+      sent: false,
+      status: 'api_error',
+      toPhone: `+${ownerDigits}`,
+      template: templateName,
+      language: resolvedLang,
+      reason: err.message,
+    };
   }
 }
 

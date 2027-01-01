@@ -502,7 +502,8 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
         const details = extractTravelDetails(textBody);
 
         // 2. Load prior multi-turn WhatsApp history BEFORE logging current inbound message
-        const history = await loadWhatsAppHistory(fromPhone, 10);
+        // (20 messages prevents Flight Booking flows from losing main_menu/selection across cold starts)
+        const history = await loadWhatsAppHistory(fromPhone, 20);
 
         // 3. Upsert & enrich lead in Client CRM + schedule ADMIN quote reminder for Pankaj Ji (never premature client follow-up)
         let leadId = null;
@@ -685,7 +686,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
                     .select('notes, status')
                     .eq('id', leadId)
                     .maybeSingle();
-                  if (flowTurn.completed && (!currLead?.status || currLead.status === 'Converted' || currLead.status === 'Lost')) {
+                  if (flowTurn.completed) {
                     leadPatch.status = 'New';
                   }
                   if (flowTurn.summaryNote) {
@@ -700,24 +701,44 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
               }
             }
 
-            if (flowTurn.completed && flowTurn.summaryNote && isWhatsAppConfigured && typeof deps.sendFn !== 'function') {
-              try {
+            let ownerAlert = null;
+            if (flowTurn.completed && flowTurn.summaryNote) {
+              if (isWhatsAppConfigured || typeof deps.alertFn === 'function') {
                 const v = flowTurn.vars || {};
-                const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '').trim();
-                const alertRoute =
-                  flowTurn.leadUpdate?.route_or_destination ||
-                  v.route ||
-                  v.destination ||
-                  (v.applying_from && v.visiting_country ? `${v.applying_from} -> ${v.visiting_country}` : '') ||
-                  v.selection ||
-                  serviceLabel;
-                const alertMonth = v.dates || v.selection || 'Flexible / TBD';
-                const alertTravellers = v.people || (v.selection && /visa/i.test(serviceLabel) ? v.selection : 'TBD');
-                const compactNotes = Object.entries(v)
-                  .map(([k, val]) => `${k}: ${val}`)
-                  .join(' | ')
-                  .slice(0, 180);
-                await sendOwnerLeadAlert({
+                const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry')
+                  .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '')
+                  .trim();
+                const isFlight = /flight/i.test(serviceLabel);
+                const isVisa = /visa/i.test(serviceLabel);
+                const isExisting = /existing/i.test(serviceLabel);
+                const isTour = /tour|package/i.test(serviceLabel);
+
+                const alertRoute = isFlight
+                  ? (v.route || flowTurn.leadUpdate?.route_or_destination || serviceLabel)
+                  : isTour
+                  ? (v.destination || flowTurn.leadUpdate?.route_or_destination || serviceLabel)
+                  : isVisa
+                  ? (v.applying_from && v.visiting_country ? `${v.applying_from} → ${v.visiting_country}` : serviceLabel)
+                  : isExisting
+                  ? `Existing Booking — ${v.selection || 'Support'}`
+                  : (flowTurn.leadUpdate?.route_or_destination || serviceLabel);
+                const alertMonth = isVisa
+                  ? 'N/A (Visa Enquiry)'
+                  : isExisting
+                  ? 'N/A'
+                  : (v.dates || 'Flexible / TBD');
+                const alertTravellers = isVisa
+                  ? (v.selection || 'Visa Enquiry')
+                  : isExisting
+                  ? 'N/A'
+                  : (v.people || 'TBD');
+                const compactNotes = isExisting && v.booking_details
+                  ? `Booking details: ${v.booking_details}`
+                  : Object.entries(v)
+                      .map(([k, val]) => `${k}: ${val}`)
+                      .join(' | ');
+
+                const alertPayload = {
                   leadId,
                   clientName,
                   channel: `WhatsApp (${serviceLabel})`,
@@ -726,10 +747,32 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
                   travellers: alertTravellers,
                   phone: `+${fromPhone}`,
                   notes: compactNotes || flowTurn.summaryNote,
+                  templateName: 'new_travel_enquiry_alert',
+                  language: 'en',
+                  useIataRoute: isFlight,
                   forceSend: true,
-                });
-              } catch {
-                // non-blocking
+                };
+                try {
+                  ownerAlert = typeof deps.alertFn === 'function'
+                    ? await deps.alertFn(alertPayload)
+                    : typeof deps.sendFn !== 'function'
+                    ? await sendOwnerLeadAlert(alertPayload)
+                    : null;
+                  if (ownerAlert && !ownerAlert.sent) {
+                    console.error('[WhatsApp Flow Owner Alert Failed]', {
+                      leadId,
+                      clientName,
+                      fromPhone: `+${fromPhone}`,
+                      ownerAlert,
+                    });
+                  }
+                } catch (alertErr) {
+                  ownerAlert = { sent: false, status: 'exception', reason: alertErr.message };
+                  console.error('[WhatsApp Flow Owner Alert Exception]', alertErr.message);
+                }
+              } else {
+                ownerAlert = { sent: false, status: 'skipped_not_configured' };
+                console.warn('[WhatsApp Flow Owner Alert Skipped] WHATSAPP_TOKEN / WHATSAPP_PHONE_NUMBER_ID not configured.');
               }
             }
 
@@ -740,6 +783,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
               flowNode: flowTurn.nodeKey,
               flowCompleted: Boolean(flowTurn.completed),
               replyText: out.logText || out.text || '',
+              ...(ownerAlert ? { ownerAlert } : {}),
             });
             continue;
           }
@@ -769,7 +813,54 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
               delivery_status: 'Sent',
             });
           }
-          results.push({ msgId, to: fromPhone, status: 'replied', replyText });
+          let ownerAlert = null;
+          const hasFreeTextEnquiry = Boolean(
+            details.route ||
+              details.travelMonth ||
+              (details.serviceInterest && details.serviceInterest !== 'Flight')
+          );
+          if (hasFreeTextEnquiry && (isWhatsAppConfigured || typeof deps.alertFn === 'function')) {
+            const alertPayload = {
+              leadId,
+              clientName,
+              channel: 'WhatsApp',
+              route: details.route || details.serviceInterest || 'Travel Enquiry',
+              travelMonth: details.travelMonth || 'Flexible / TBD',
+              travellers: 'TBD',
+              phone: `+${fromPhone}`,
+              notes: textBody,
+              templateName: 'new_travel_enquiry_alert',
+              language: 'en',
+              useIataRoute: !details.serviceInterest || details.serviceInterest === 'Flight',
+              forceSend: false,
+            };
+            try {
+              ownerAlert = typeof deps.alertFn === 'function'
+                ? await deps.alertFn(alertPayload)
+                : typeof deps.sendFn !== 'function'
+                ? await sendOwnerLeadAlert(alertPayload)
+                : null;
+              if (ownerAlert && !ownerAlert.sent && ownerAlert.status !== 'already_alerted') {
+                console.error('[WhatsApp Free-Text Owner Alert Failed]', {
+                  leadId,
+                  clientName,
+                  fromPhone: `+${fromPhone}`,
+                  ownerAlert,
+                });
+              }
+            } catch (alertErr) {
+              ownerAlert = { sent: false, status: 'exception', reason: alertErr.message };
+              console.error('[WhatsApp Free-Text Owner Alert Exception]', alertErr.message);
+            }
+          }
+
+          results.push({
+            msgId,
+            to: fromPhone,
+            status: 'replied',
+            replyText,
+            ...(ownerAlert ? { ownerAlert } : {}),
+          });
         } else {
           results.push({ msgId, to: fromPhone, status: 'logged_only', reason: 'whatsapp_not_configured' });
         }
