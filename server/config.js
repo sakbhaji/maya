@@ -52,13 +52,13 @@ export const config = {
   officeAlertWhatsAppNumber: (
     process.env.OFFICE_ALERT_WHATSAPP_NUMBER ||
     process.env.OWNER_ALERT_WHATSAPP_NUMBER ||
-    '+17802632221'
+    '+15873062221'
   ).trim(),
   ownerWhatsAppNumbers: Array.from(
     new Set(
       [
         process.env.OWNER_WHATSAPP_NUMBER || '+14168274163',
-        process.env.OFFICE_ALERT_WHATSAPP_NUMBER || '+17802632221',
+        process.env.OFFICE_ALERT_WHATSAPP_NUMBER || '+15873062221',
         '+17802632221',
         '+15873062221',
         '+918878933778',

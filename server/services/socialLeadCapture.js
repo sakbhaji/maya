@@ -419,7 +419,7 @@ export async function getActiveOwnerAlertNumber() {
   } catch {
     // fall back to static config
   }
-  return config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber || '+17802632221';
+  return config.officeAlertWhatsAppNumber || config.ownerWhatsAppNumber || '+15873062221';
 }
 
 /**
@@ -597,7 +597,7 @@ export async function sendOwnerLeadAlert({
           wa_message_id: messageId,
           phone_number: `+${ownerDigits}`,
           client_name: 'Pankaj Ji (Office Alert)',
-          lead_id: leadId,
+          lead_id: null,
           direction: 'Outbound',
           message_text: `[Owner Alert] ${clientName} | ${channel} | ${iataRoute} | ${travelMonth || 'TBD'} | ${phone || 'No phone (DM)'}`,
           replied_by_maya: true,

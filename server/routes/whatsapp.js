@@ -572,7 +572,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
 
             if (leadId) {
               try {
-                const ownerPhone = await getActiveOwnerAlertNumber().catch(() => config.officeAlertWhatsAppNumber || '+17802632221');
+                const ownerPhone = await getActiveOwnerAlertNumber().catch(() => config.officeAlertWhatsAppNumber || '+15873062221');
                 const nextFollowUp = new Date(Date.now() + 30 * 60 * 1000).toISOString();
                 const routeText = details.route || details.serviceInterest || 'Travel enquiry';
                 const adminDraftMsg = `Namaste Pankaj Ji! New WhatsApp lead: ${clientName} (+${fromPhone}) — ${routeText}${details.travelMonth ? ` (${details.travelMonth})` : ''}. Please check best GDS fare and send quote to the client.`;
@@ -703,7 +703,7 @@ export async function handleIncomingWhatsAppWebhook(payload, deps = {}) {
             if (flowTurn.completed && flowTurn.summaryNote && isWhatsAppConfigured && typeof deps.sendFn !== 'function') {
               try {
                 const v = flowTurn.vars || {};
-                const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '').trim();
+                const serviceLabel = String(v.service || flowTurn.leadUpdate?.service_interest || 'Travel Enquiry').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu, '').trim();
                 const alertRoute =
                   flowTurn.leadUpdate?.route_or_destination ||
                   v.route ||
