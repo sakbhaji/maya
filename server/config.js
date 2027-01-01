@@ -72,6 +72,7 @@ export const config = {
     )
   ),
   ownerAlertTemplateName: (process.env.OWNER_ALERT_TEMPLATE_NAME || 'new_travel_enquiry_alert').trim(),
+  ownerAlertTemplateLanguage: (process.env.OWNER_ALERT_TEMPLATE_LANGUAGE || 'en').trim(),
   clientThankYouTemplateName: (process.env.CLIENT_THANK_YOU_TEMPLATE_NAME || 'enquiry_thank_you').trim(),
   metaVerifyToken: (process.env.META_VERIFY_TOKEN || 'GurujiTravel_AvadhBajaj_7296').trim(),
   metaAppSecret: (process.env.META_APP_SECRET || '').trim(),

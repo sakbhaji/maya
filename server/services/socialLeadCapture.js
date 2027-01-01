@@ -551,41 +551,53 @@ export async function sendOwnerLeadAlert({
   try {
     const version = config.metaGraphApiVersion || 'v27.0';
     const url = `https://graph.facebook.com/${version}/${encodeURIComponent(config.whatsappPhoneNumberId)}/messages`;
-    const res = await fetchWithTimeout(
-      fetchFn,
-      url,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${config.whatsappToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: ownerDigits,
-          type: 'template',
-          template: {
-            name: templateName,
-            language: { code: 'en_US' },
-            components: [
-              {
-                type: 'body',
-                parameters: params.map((text) => ({ type: 'text', text: text || '-' })),
-              },
-            ],
-          },
-        }),
-      },
-      GRAPH_TIMEOUT_MS
-    );
+    const primaryLang = config.ownerAlertTemplateLanguage || 'en';
+    const langOrder = Array.from(new Set([primaryLang, 'en', 'en_US'].filter(Boolean)));
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
+    let res = null;
+    let data = {};
+    let usedLang = primaryLang;
+
+    for (const langCode of langOrder) {
+      usedLang = langCode;
+      res = await fetchWithTimeout(
+        fetchFn,
+        url,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.whatsappToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messaging_product: 'whatsapp',
+            to: ownerDigits,
+            type: 'template',
+            template: {
+              name: templateName,
+              language: { code: langCode },
+              components: [
+                {
+                  type: 'body',
+                  parameters: params.map((text) => ({ type: 'text', text: text || '-' })),
+                },
+              ],
+            },
+          }),
+        },
+        GRAPH_TIMEOUT_MS
+      );
+      data = await res.json().catch(() => ({}));
+      if (res.ok) break;
+    }
+
+    if (!res || !res.ok) {
       return {
         sent: false,
         status: 'api_error',
         toPhone: `+${ownerDigits}`,
-        reason: data?.error?.message || `Owner alert HTTP ${res.status}`,
+        template: `${templateName} (${usedLang})`,
+        reason: data?.error?.message || `Owner alert HTTP ${res?.status || 500}`,
       };
     }
 
@@ -608,7 +620,7 @@ export async function sendOwnerLeadAlert({
       }
     }
 
-    return { sent: true, status: messageStatus, messageId, toPhone: `+${ownerDigits}`, iataRoute };
+    return { sent: true, status: messageStatus, messageId, toPhone: `+${ownerDigits}`, iataRoute, language: usedLang };
   } catch (err) {
     return { sent: false, status: 'api_error', toPhone: `+${ownerDigits}`, reason: err.message };
   }
