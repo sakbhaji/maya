@@ -95,6 +95,46 @@ export const api = {
   updateVisa: (id, body) => request(`/api/visas/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteVisa: (id) => request(`/api/visas/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getVisaTrackerLink: (id) => request(`/api/visas/${encodeURIComponent(id)}/share-link`),
+
+  // Meta App Review & Social Moderation (System User direct, zero ManyChat)
+  getMetaAdminOverview: () => request('/api/meta-admin/overview'),
+  subscribeMetaPageWebhooks: (fields) =>
+    request('/api/meta-admin/page/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(fields ? { fields } : {}),
+    }),
+  getMetaIgMedia: () => request('/api/meta-admin/ig/media'),
+  getMetaIgComments: (mediaId) =>
+    request(`/api/meta-admin/ig/media/${encodeURIComponent(mediaId)}/comments`),
+  replyMetaIgComment: (commentId, message) =>
+    request(`/api/meta-admin/ig/comments/${encodeURIComponent(commentId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
+  hideMetaIgComment: (commentId, hide) =>
+    request(`/api/meta-admin/ig/comments/${encodeURIComponent(commentId)}/hide`, {
+      method: 'POST',
+      body: JSON.stringify({ hide }),
+    }),
+  deleteMetaIgComment: (commentId) =>
+    request(`/api/meta-admin/ig/comments/${encodeURIComponent(commentId)}`, {
+      method: 'DELETE',
+    }),
+  getMetaFbPosts: () => request('/api/meta-admin/fb/posts'),
+  replyMetaFbComment: (commentId, message) =>
+    request(`/api/meta-admin/fb/comments/${encodeURIComponent(commentId)}/reply`, {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    }),
+  hideMetaFbComment: (commentId, hide) =>
+    request(`/api/meta-admin/fb/comments/${encodeURIComponent(commentId)}/hide`, {
+      method: 'POST',
+      body: JSON.stringify({ hide }),
+    }),
+  deleteMetaFbComment: (commentId) =>
+    request(`/api/meta-admin/fb/comments/${encodeURIComponent(commentId)}`, {
+      method: 'DELETE',
+    }),
   getRemindersPreview: (days = 7) => request(`/api/visas/reminders/preview?days=${days}`),
   sendReminderWhatsApp: (body) =>
     request('/api/visas/reminders/send', { method: 'POST', body: JSON.stringify(body) }),

@@ -3,9 +3,11 @@ import { RefreshCw } from 'lucide-react';
 import { DashboardView } from './DashboardView';
 import { AppsView } from './AppsView';
 import { HelpView } from './HelpView';
+import { MetaReviewPanel } from './MetaReviewPanel';
 
 const SUB_TABS = [
   { id: 'brain', label: 'AI Brain & Memory' },
+  { id: 'meta-review', label: 'Meta App Review' },
   { id: 'command', label: 'Command Centre & Ads' },
   { id: 'apps', label: 'Apps & Integrations' },
   { id: 'setup', label: 'Setup & Deploy' },
@@ -186,6 +188,8 @@ export function TechnicalView({ dashboard, loadingDash, status, onAskAI, onNavig
           </section>
         </div>
       )}
+
+      {subTab === 'meta-review' && <MetaReviewPanel />}
 
       {subTab === 'command' && (
         <DashboardView
